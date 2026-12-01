@@ -3125,12 +3125,13 @@ impl Game<'_> {
     /// Whether a world hold should use the held item instead of mining.
     #[cfg(target_os = "android")]
     pub(super) fn touch_projectile_crosshair(&self) -> bool {
-        self.held()
-            .is_some_and(|s| horizon_client::touch::projectile_crosshair(&s.item))
+        touch_hand_items(self.held(), self.offhand.as_ref())
+            .any(|s| horizon_client::touch::projectile_crosshair(&s.item))
     }
     #[cfg(target_os = "android")]
     pub(super) fn touch_item_held_use(&self) -> bool {
-        self.held().is_some_and(|stack| {
+        let rocket_boost = self.player.as_ref().is_some_and(|p| p.fall_flying);
+        touch_hand_items(self.held(), self.offhand.as_ref()).any(|stack| {
             if horizon_client::touch::item_uses_on_tap(&stack.item) {
                 return false;
             }
@@ -3143,10 +3144,8 @@ impl Game<'_> {
             };
             remote::item_has_use(info)
                 || info.bundle
-                || matches!(
-                    &*stack.item,
-                    "minecraft:firework_rocket" | "minecraft:lead" | "minecraft:name_tag"
-                )
+                || touch_rocket_boost(rocket_boost, &stack.item)
+                || matches!(&*stack.item, "minecraft:lead" | "minecraft:name_tag")
                 || info.block.is_some_and(|state| {
                     let block = self.res.facts().get(state);
                     ["CropBlock", "StemBlock", "NetherWartBlock", "CocoaBlock"]
@@ -3169,10 +3168,12 @@ impl Game<'_> {
     fn interaction_crosshair(&self) -> bool {
         #[cfg(target_os = "android")]
         {
-            crate::keyboard_mouse_input()
-                || self.settings.keypad.enabled
-                || self.pad.touch.settings.crosshair()
-                || self.touch_projectile_crosshair()
+            android_interaction_crosshair(
+                crate::touch_visible(),
+                self.settings.keypad.enabled,
+                self.pad.touch.settings.crosshair(),
+                self.touch_projectile_crosshair(),
+            )
         }
         #[cfg(not(target_os = "android"))]
         {
@@ -22597,6 +22598,65 @@ fn clip_start_source(
     ];
     (point[0].floor() as i32 == cell[0] && point[2].floor() as i32 == cell[2])
         .then_some(([0, 1, 0], point))
+}
+
+#[cfg(any(target_os = "android", test))]
+fn touch_hand_items<'a>(
+    selected: Option<&'a ItemStack>,
+    offhand: Option<&'a ItemStack>,
+) -> impl Iterator<Item = &'a ItemStack> {
+    selected.into_iter().chain(offhand)
+}
+
+#[cfg(any(target_os = "android", test))]
+fn android_interaction_crosshair(
+    touch_active: bool,
+    keypad_enabled: bool,
+    touch_layout_crosshair: bool,
+    projectile_crosshair: bool,
+) -> bool {
+    !touch_active || keypad_enabled || touch_layout_crosshair || projectile_crosshair
+}
+
+#[cfg(any(target_os = "android", test))]
+fn touch_rocket_boost(fall_flying: bool, item: &str) -> bool {
+    fall_flying && item == "minecraft:firework_rocket"
+}
+
+#[cfg(test)]
+mod android_touch_routing_tests {
+    use super::{android_interaction_crosshair, touch_hand_items, touch_rocket_boost};
+    use horizon_client::items::ItemStack;
+
+    #[test]
+    fn non_touch_input_keeps_the_crosshair_in_a_tap_layout() {
+        assert!(android_interaction_crosshair(false, false, false, false));
+        assert!(!android_interaction_crosshair(true, false, false, false));
+        assert!(android_interaction_crosshair(true, true, false, false));
+        assert!(android_interaction_crosshair(true, false, true, false));
+        assert!(android_interaction_crosshair(true, false, false, true));
+    }
+
+    #[test]
+    fn a_firework_is_a_held_boost_only_while_gliding() {
+        assert!(touch_rocket_boost(true, "minecraft:firework_rocket"));
+        assert!(!touch_rocket_boost(false, "minecraft:firework_rocket"));
+        assert!(!touch_rocket_boost(true, "minecraft:arrow"));
+    }
+
+    #[test]
+    fn touch_aim_item_checks_include_the_offhand() {
+        let selected = ItemStack::new("minecraft:stone", 1);
+        let spear = ItemStack::new("minecraft:spear", 1);
+        assert!(!touch_hand_items(Some(&selected), None)
+            .any(|stack| horizon_client::spear::is_spear_item(&stack.item)));
+        assert!(touch_hand_items(Some(&selected), Some(&spear))
+            .any(|stack| horizon_client::spear::is_spear_item(&stack.item)));
+
+        let pearl = ItemStack::new("minecraft:ender_pearl", 1);
+        assert!(touch_hand_items(Some(&selected), Some(&pearl))
+            .any(|stack| horizon_client::touch::projectile_crosshair(&stack.item)));
+    }
 }
 
 fn reset_world_progress(adv: &mut advancements::AdvState, stats: &mut stats::Stats) {
