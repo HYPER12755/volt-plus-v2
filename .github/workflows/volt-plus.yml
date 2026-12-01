@@ -3,7 +3,7 @@ run-name: Volt Plus · ${{ github.sha }}
 
 on:
   push:
-    branches: [android, arena/e973ac10-volt-plus, arena/d4e71eda-volt-plus, arena/8ca21133-volt-plus, arena/16c8aaea-volt-plus]
+    branches: [android, arena/e973ac10-volt-plus, arena/d4e71eda-volt-plus, arena/8ca21133-volt-plus, arena/16c8aaea-volt-plus, arena/9c893d5a-volt-plus]
     paths:
       - 'crates/**'
       - 'Cargo.toml'
@@ -36,7 +36,7 @@ concurrency:
 jobs:
   build:
     # Only trusted branches can use the permanent signing identity; never PRs.
-    if: (github.ref == 'refs/heads/android' || github.ref == 'refs/heads/arena/e973ac10-volt-plus' || github.ref == 'refs/heads/arena/d4e71eda-volt-plus' || github.ref == 'refs/heads/arena/8ca21133-volt-plus' || github.ref == 'refs/heads/arena/16c8aaea-volt-plus') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: (github.ref == 'refs/heads/android' || github.ref == 'refs/heads/arena/e973ac10-volt-plus' || github.ref == 'refs/heads/arena/d4e71eda-volt-plus' || github.ref == 'refs/heads/arena/8ca21133-volt-plus' || github.ref == 'refs/heads/arena/16c8aaea-volt-plus' || github.ref == 'refs/heads/arena/9c893d5a-volt-plus') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
@@ -144,7 +144,7 @@ jobs:
           esac
           rustup target add "$target"
       - name: Compare signing identity and version with a previous APK
-        if: github.ref == 'refs/heads/arena/8ca21133-volt-plus' || github.ref == 'refs/heads/arena/16c8aaea-volt-plus'
+        if: github.ref == 'refs/heads/arena/8ca21133-volt-plus' || github.ref == 'refs/heads/arena/16c8aaea-volt-plus' || github.ref == 'refs/heads/arena/9c893d5a-volt-plus'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -220,7 +220,7 @@ jobs:
             --ndk-version 28.2.13676358 --build-tools-version 35.0.0 \
             --release-version-code "$((2026112100 + GITHUB_RUN_NUMBER))" 2>&1 | tee "$RUNNER_TEMP/volt-build.log"
       - name: Verify APK signing certificate
-        if: github.ref == 'refs/heads/arena/8ca21133-volt-plus' || github.ref == 'refs/heads/arena/16c8aaea-volt-plus'
+        if: github.ref == 'refs/heads/arena/8ca21133-volt-plus' || github.ref == 'refs/heads/arena/16c8aaea-volt-plus' || github.ref == 'refs/heads/arena/9c893d5a-volt-plus'
         env:
           ABI: ${{ matrix.abi }}
         run: |
@@ -294,11 +294,11 @@ jobs:
           for source, dest in [('LICENSE', 'LICENSE.txt'), ('THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md')]:
               shutil.copyfile(source, out / dest)
           (out / 'BUILD.json').write_text(json.dumps({'commit': sha, 'abi': abi, 'profile': 'release',
-              'version': '1.1.3', 'channel': 'release',
+              'version': '1.1.4', 'channel': 'release',
               'package': 'vp.net.voltplus', 'experimental': False,
               'run': f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{os.environ["GITHUB_RUN_ID"]}'}, indent=2) + '\n')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write(f'### Volt Plus APK: {abi}\n\nCommit: `{sha}`. Optimized release profile; official Release 1.1.3 build.\n\n'
+              summary.write(f'### Volt Plus APK: {abi}\n\nCommit: `{sha}`. Optimized release profile; official Release 1.1.4 build.\n\n'
                   'Download the APK artifact below. In-place updates require the same application ID, signing certificate and a lower installed version code.\n')
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -386,7 +386,7 @@ jobs:
           "$tools/apksigner" verify --verbose --print-certs "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
           grep -q "package: name='vp.net.voltplus'" "$RUNNER_TEMP/apk-badging.txt"
-          grep -q "versionName='1.1.3'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -q "versionName='1.1.4'" "$RUNNER_TEMP/apk-badging.txt"
           grep -q "arm64-v8a" "$RUNNER_TEMP/apk-badging.txt"
           grep -q "armeabi-v7a" "$RUNNER_TEMP/apk-badging.txt"
           cat "$RUNNER_TEMP/apk-badging.txt"
@@ -418,7 +418,7 @@ jobs:
               shutil.copyfile(source, out / dest)
           (out / 'BUILD.json').write_text(json.dumps({
               'commit': os.environ['GITHUB_SHA'], 'abi': 'universal', 'profile': 'release',
-              'version': '1.1.3', 'channel': 'release',
+              'version': '1.1.4', 'channel': 'release',
               'package': 'vp.net.voltplus', 'experimental': False,
               'sha256': digest,
               'run': f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{os.environ["GITHUB_RUN_ID"]}',
@@ -475,7 +475,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh run download "$GITHUB_RUN_ID" --pattern 'volt-plus-*' --dir apks --repo "$GITHUB_REPOSITORY"
-      - name: Prepare Release 1.0 assets and checksums
+      - name: Prepare Release 1.1.4 assets and checksums
         run: |
           python3 - <<'PY'
           import hashlib, os, shutil
@@ -502,7 +502,7 @@ jobs:
           shutil.copyfile('THIRD_PARTY_NOTICES.md', out / 'THIRD_PARTY_NOTICES.md')
 
           notes = "\n".join([
-              "## Volt Launcher Plus 1.1.3",
+              "## Volt Launcher Plus 1.1.4",
               "",
               "Official signed Android Release (`vp.net.voltplus`) for **Minecraft: Java Edition 26.3**.",
               "",
@@ -523,31 +523,20 @@ jobs:
           ])
           Path('release-notes.md').write_text(notes + '\n', encoding='utf-8')
           PY
-      - name: Publish GitHub Release v1.1.3
+      - name: Publish GitHub Release v1.1.4
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.1.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if [ "$GITHUB_REF" = 'refs/heads/arena/d8a7f449-volt-plus' ]; then
-              echo '::error::Release v1.1.3 already exists; refusing to overwrite it.'
-              exit 1
-            fi
-            gh release upload v1.1.3 release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
-            gh release edit v1.1.3 \
-              --latest \
-              --title "Volt Launcher Plus 1.1.3" \
-              --notes-file release-notes.md \
-              --draft=false \
-              --prerelease=false \
-              --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create v1.1.3 release-assets/* \
-              --target "$GITHUB_SHA" \
-              --latest \
-              --title "Volt Launcher Plus 1.1.3" \
-              --notes-file release-notes.md \
-              --repo "$GITHUB_REPOSITORY"
+          if gh release view v1.1.4 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo '::error::Release v1.1.4 already exists; refusing to overwrite it.'
+            exit 1
           fi
+          gh release create v1.1.4 release-assets/* \
+            --target "$GITHUB_SHA" \
+            --latest \
+            --title "Volt Launcher Plus 1.1.4" \
+            --notes-file release-notes.md \
+            --repo "$GITHUB_REPOSITORY"
 
   deploy-website:
     needs: [build, universal, publish-release]
