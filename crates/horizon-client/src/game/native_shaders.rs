@@ -42,9 +42,13 @@ pub(super) struct NativeShaders {
     /// Pack name the compatibility fallback was announced for, so switching packs in
     /// the same dimension still tells the player what happened.
     pub fallback_name: Option<String>,
-    /// Frames the picked pack has been driven for; the launcher's crash marker is
-    /// only cleared once the pack has survived a moment of real rendering.
-    pub rendered_frames: u32,
+    /// Successfully presented frames after the picked shader or its safe fallback was ready.
+    /// The launcher's crash marker is held through the first stable rendering window.
+    pub guard_rendered_frames: u32,
+    /// Time the first eligible shader/fallback frame was successfully presented.
+    pub guard_started: Option<Instant>,
+    /// Whether the current game frame exercised the selected shader or its safe fallback.
+    pub guard_frame_eligible: bool,
 }
 
 impl NativeShaders {

@@ -1,11 +1,11 @@
 //! Crash-loop protection for shader packs on Android.
 //!
-//! A device shader pack can abort the process while its pipelines are built,
-//! before any recovery code runs. The launcher therefore writes a marker naming
-//! the pack it is about to launch; the game removes it as soon as the pack has
-//! finished loading (or safely fallen back). A marker still present at the next
-//! launcher start means the pack took the game down, so the pack is turned off
-//! instead of being launched again.
+//! A device shader pack can abort the process while its pipelines are built or
+//! on its first draws, before any recovery code runs. The launcher and the game
+//! write a marker naming the selected pack; it is removed only after a stable
+//! window of successfully presented frames (or a clean return to the launcher).
+//! A marker still present at the next launcher start means the pack may have
+//! taken the game down, so it is turned off instead of being launched again.
 
 use std::path::{Path, PathBuf};
 

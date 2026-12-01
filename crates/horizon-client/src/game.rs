@@ -15708,6 +15708,9 @@ impl Game<'_> {
         } else {
             self.gather_dynamic_lights(camera, alpha);
         }
+        // A non-title frame may prove the shader's safety only after it is actually
+        // presented; do not inherit eligibility from the previous frame or a menu.
+        self.native_shaders.guard_frame_eligible = false;
         let pack_inputs = if title {
             Default::default()
         } else {
@@ -15884,6 +15887,10 @@ impl Game<'_> {
             }
             None => Err("renderer".into()),
         };
+        #[cfg(target_os = "android")]
+        if result.as_ref().is_ok_and(|drawn| *drawn) {
+            self.shader_launch_frame_rendered();
+        }
         // Restore storage even when rendering fails (for example, a lost surface).
         self.entity_vertices = entities;
         *self.entity_spans.get_mut() = entity_spans;

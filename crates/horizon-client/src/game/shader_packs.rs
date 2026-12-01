@@ -14,6 +14,18 @@ use super::{Dim, Game};
 use horizon_client::gfx::pack_draw::EntitySpan;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+#[cfg(any(target_os = "android", test))]
+use std::time::Duration;
+
+#[cfg(any(target_os = "android", test))]
+const SHADER_GUARD_FRAMES: u32 = 120;
+#[cfg(any(target_os = "android", test))]
+const SHADER_GUARD_MIN_TIME: Duration = Duration::from_secs(10);
+
+#[cfg(any(target_os = "android", test))]
+fn shader_guard_window_elapsed(rendered_frames: u32, elapsed: Duration) -> bool {
+    rendered_frames >= SHADER_GUARD_FRAMES && elapsed >= SHADER_GUARD_MIN_TIME
+}
 
 /// The values the player chose for pack `name`'s options (`shaderpacks/<name>.txt`).
 fn chosen_shader_options(name: &str) -> BTreeMap<String, String> {
@@ -284,7 +296,6 @@ impl Game<'_> {
                     active = renderer.has_active_shader_pack();
                 }
                 if active {
-                    self.finish_shader_launch();
                     self.pack_ids = Some(PackIds {
                         items: prepared.items,
                         missing_item: prepared.missing_item,
@@ -361,15 +372,18 @@ impl Game<'_> {
         }
     }
 
-    /// The picked pack has finished loading (loaded, fallen back, or was refused):
-    /// a marker left by the launcher is no longer needed. If the process dies
-    /// before this point, the launcher turns the pack off on the next start.
+    /// Clears the crash marker only after the selected pack or safe fallback has
+    /// survived its initial window of successfully presented frames.
+    #[cfg(target_os = "android")]
     fn finish_shader_launch(&self) {
-        // Keep the marker while the pack's first frames are rendered: a driver can
-        // also die on the first draw that submits the new pipelines, not only while
-        // they are built.
-        const GUARD_FRAMES: u32 = 120;
-        if self.native_shaders.rendered_frames < GUARD_FRAMES {
+        // Keep the marker through real, successfully presented frames, and for a
+        // minimum wall-clock window. Counting shader-input updates before the GPU
+        // submits the first frame can clear this marker just before a driver crash.
+        let elapsed = self
+            .native_shaders
+            .guard_started
+            .map_or(Duration::ZERO, |started| started.elapsed());
+        if !shader_guard_window_elapsed(self.native_shaders.guard_rendered_frames, elapsed) {
             return;
         }
         if let Some(home) = Self::options_path().parent() {
@@ -377,9 +391,24 @@ impl Game<'_> {
         }
     }
 
+    /// Called only after `Renderer::render` reports that the frame reached the surface.
+    #[cfg(target_os = "android")]
+    pub(super) fn shader_launch_frame_rendered(&mut self) {
+        if !self.native_shaders.guard_frame_eligible {
+            return;
+        }
+        self.native_shaders.guard_rendered_frames =
+            self.native_shaders.guard_rendered_frames.saturating_add(1);
+        self.native_shaders
+            .guard_started
+            .get_or_insert_with(std::time::Instant::now);
+        self.finish_shader_launch();
+    }
+
     /// Loads the pack for the current dimension when it changed, and returns this frame's
     /// inputs to the pack's uniforms.
     pub(super) fn shader_pack_inputs(&mut self, camera: glam::DVec3, partial: f32) -> PackInputs {
+        self.native_shaders.guard_frame_eligible = false;
         // A `shaders/` pack lights the faces itself unless `oldLighting=true`: sections mesh
         // without the game's face shading (the pack loaded or dropped below shows next frame).
         let pack_lighting = self.pack_ids.as_ref().is_some_and(|ids| !ids.old_lighting);
@@ -395,8 +424,15 @@ impl Game<'_> {
             active_pack(&self.settings.horizon.shader_pack, &self.settings.mods)
         };
         if self.native_shaders.picked != picked {
-            // Another pack, or none: drop what ran.
+            // Another pack, or none: drop what ran. Arm recovery here too, because
+            // players can change packs from the in-game Shader Packs screen.
             self.native_shaders = super::native_shaders::NativeShaders::picking(picked);
+            if cfg!(target_os = "android") {
+                let options = Self::options_path();
+                if let Some(home) = options.parent() {
+                    horizon_client::shader_guard::mark_pending(home, picked);
+                }
+            }
             self.pack_ids = None;
             clear_pending_shader_job();
             if let Some(renderer) = &mut self.renderer {
@@ -404,10 +440,8 @@ impl Game<'_> {
             }
         }
         if picked.is_empty() {
-            self.finish_shader_launch();
             return PackInputs::default();
         }
-        self.native_shaders.rendered_frames = self.native_shaders.rendered_frames.saturating_add(1);
         let name = picked.to_owned();
         let dimension = match self.dim {
             Dim::Overworld => 0,
@@ -421,11 +455,11 @@ impl Game<'_> {
             // renderer and only remembers the pack the player selected.
             self.note_shader_stage("compat");
             self.use_safe_shader_fallback(&name, dimension);
-            self.finish_shader_launch();
+            self.native_shaders.guard_frame_eligible = true;
         } else if picked == super::native_shaders::VOLT_SHADERS_PICKED {
             self.note_shader_stage("volt");
             self.tick_volt_shaders();
-            self.finish_shader_launch();
+            self.native_shaders.guard_frame_eligible = true;
         } else {
             let mut path = Self::shader_packs_dir().join(&name);
             if !path.exists() {
@@ -447,7 +481,7 @@ impl Game<'_> {
                 // One of Horizon's own packs (game/native_shaders.rs).
                 self.note_shader_stage("native");
                 self.tick_native_shader_pack(&path);
-                self.finish_shader_launch();
+                self.native_shaders.guard_frame_eligible = true;
             } else if self.native_shaders.fallback_dim != Some(dimension)
                 && self
                     .renderer
@@ -622,7 +656,6 @@ impl Game<'_> {
                                     active = renderer.has_active_shader_pack();
                                 }
                                 if active {
-                                    self.finish_shader_launch();
                                     self.pack_ids = Some(PackIds {
                                         items: built_pack.items,
                                         missing_item: built_pack.missing_item,
@@ -663,6 +696,12 @@ impl Game<'_> {
                     self.apply_prepared_shader_pack(&name, dimension, started, loaded);
                 }
             }
+            self.native_shaders.guard_frame_eligible |= cfg!(target_os = "android")
+                && (self.native_shaders.fallback_dim == Some(dimension)
+                    || self
+                        .renderer
+                        .as_ref()
+                        .is_some_and(|renderer| renderer.has_active_shader_pack()));
         }
         let lerp = |(old, new): (f32, f32)| old + (new - old) * partial;
         let at = camera.floor().as_ivec3();
@@ -766,7 +805,6 @@ impl Game<'_> {
     /// Turns off the pack `name` after loading it panicked: nothing runs in its place, it is no
     /// longer the picked pack (so the next start does not load it again), and the chat says so.
     fn shader_pack_failed(&mut self, name: &str, dimension: i32, error: &str) {
-        self.finish_shader_launch();
         log::error!("shader pack {name}: fallback for dimension {dimension} (kept enabled in settings): {error}");
         self.pack_ids = None;
         if let Some(renderer) = &mut self.renderer {
@@ -1049,5 +1087,19 @@ mod native_pack_tests {
         assert_eq!(active_pack("golden_hour", &mods), "golden_hour");
         mods.installed[0].native = None;
         assert_eq!(active_pack(owned, &mods), owned);
+    }
+}
+
+#[cfg(test)]
+mod shader_launch_guard_tests {
+    use super::shader_guard_window_elapsed;
+    use std::time::Duration;
+
+    #[test]
+    fn shader_guard_waits_for_presented_frames_and_a_stability_window() {
+        assert!(!shader_guard_window_elapsed(10_000, Duration::from_secs(1)));
+        assert!(!shader_guard_window_elapsed(119, Duration::from_secs(10)));
+        assert!(!shader_guard_window_elapsed(120, Duration::from_millis(9_999)));
+        assert!(shader_guard_window_elapsed(120, Duration::from_secs(10)));
     }
 }
