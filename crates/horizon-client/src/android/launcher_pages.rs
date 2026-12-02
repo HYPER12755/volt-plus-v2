@@ -524,6 +524,7 @@ pub(super) enum Action {
     ToggleGameAnimations,
     ToggleGestureControls,
     ToggleShaderCompatibility,
+    ToggleShaderPackGuard,
     ToggleDiscordPresence,
     CloseDiagnosticsSummary,
     OpenReportsFolder,
@@ -8625,6 +8626,14 @@ impl Launcher {
                         ),
                     ),
                     (
+                        "Turn Off Heavy Packs",
+                        "If the GPU gives up with a shader pack on, turn it off and keep it off until you pick it again. Off: the pack stays picked and is tried again",
+                        SettingControl::Toggle(
+                            c.shader_pack_guard,
+                            Action::ToggleShaderPackGuard,
+                        ),
+                    ),
+                    (
                         "Enable Discord Rich Presence",
                         "Show detailed Volt+ status on Discord (mode, server, dimension, players, biome & health)",
                         SettingControl::Toggle(
@@ -12171,6 +12180,18 @@ impl Launcher {
                 }
                 .into();
             }
+            Some(Action::ToggleShaderPackGuard) => {
+                let next = !self.catalog.config.shader_pack_guard;
+                self.catalog.config.shader_pack_guard = next;
+                self.mark_config_dirty();
+                self.apply_experimental_in_memory();
+                self.catalog.status = if next {
+                    "Turn Off Heavy Packs is on: a pack that closes the game stays off until you pick it again."
+                } else {
+                    "Turn Off Heavy Packs is off: a pack that closes the game stays picked and is tried again at the next start."
+                }
+                .into();
+            }
             Some(Action::ToggleDiscordPresence) => {
                 let mut next = false;
                 self.modify_game_settings(|s| {
@@ -13309,6 +13330,7 @@ impl Launcher {
             } else if !cfg.super_perf_mode {
                 settings.horizon.upload_budget_kib = 2048;
             }
+            settings.horizon.shader_pack_guard = cfg.shader_pack_guard;
             settings.horizon.cave_culling = true;
             settings.horizon.entity_culling = true;
             if !(cfg.render_scale.percent() == 100 && settings.horizon.resolution_scale > 100) {

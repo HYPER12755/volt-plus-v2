@@ -106,6 +106,11 @@ pub struct Config {
     /// installing a device pipeline that may not compile.
     #[serde(default = "default_true")]
     pub shader_compatibility: bool,
+    /// Turn Off Heavy Packs: when a start is killed with a shader pack picked, the launcher
+    /// turns the pack off and keeps it off until it is picked again. Off: the pack stays
+    /// picked and the next start tries it once more.
+    #[serde(default = "default_true")]
+    pub shader_pack_guard: bool,
     #[serde(default)]
     pub last_name_changed: String,
     #[serde(default)]
@@ -173,6 +178,7 @@ impl Default for Config {
             disable_game_animations: false,
             gesture_controls: false,
             shader_compatibility: true,
+            shader_pack_guard: true,
             last_name_changed: String::new(),
             custom_profile_name: String::new(),
             custom_profile_desc: String::new(),
@@ -380,6 +386,8 @@ impl Config {
             self.disable_game_animations,
         );
         horizon_client::android_runtime::configure_shader_compat(self.shader_compatibility);
+        // The game reads it to name the switch when a start is killed with a pack picked.
+        settings.horizon.shader_pack_guard = self.shader_pack_guard;
         if self.disable_game_animations {
             settings.horizon.animated_textures = false;
             settings.chunk_fade = 0.0;
@@ -3198,8 +3206,10 @@ impl Catalog {
                                     let options_path = game.join("options.txt");
                                     let mut settings =
                                         horizon_client::settings::Settings::load(&options_path);
-                                    settings.horizon.shader_pack = pack_name;
+                                    settings.horizon.shader_pack = pack_name.clone();
                                     settings.save(&options_path);
+                                    // Picking a pack is the player's decision to try it.
+                                    horizon_client::shader_guard::unblock(&game, &pack_name);
                                 }
                                 entries.len()
                             }
@@ -3355,9 +3365,13 @@ impl Catalog {
                 settings.horizon.shader_pack = if item.enabled {
                     String::new()
                 } else {
-                    item.file
+                    item.file.clone()
                 };
                 settings.save(&path);
+                if !item.enabled && !item.file.is_empty() {
+                    // Picking a pack again is the player's decision to retry it.
+                    horizon_client::shader_guard::unblock(&game, &item.file);
+                }
             }
         }
         self.status = "Selection saved for the next game launch".into();

@@ -1429,10 +1429,71 @@ class LauncherOverhaulTests(unittest.TestCase):
         self.assertIn('self.note_shader_stage("pipelines");', sp)
         # The guard marker survives the pack's first frames so a first-draw driver
         # death is still attributed to the pack.
-        self.assertIn("const GUARD_FRAMES: u32 = 120;", sp)
+        self.assertIn("const SHADER_GUARD_FRAMES: u32 = 120;", sp)
+        self.assertIn("const SHADER_GUARD_MIN_TIME: Duration = Duration::from_secs(10);", sp)
         guard = _read_repo_file("crates/horizon-client/src/shader_guard.rs")
         self.assertIn("pub fn stage(game_home: &Path, stage: &str)", guard)
         self.assertIn("pub fn stage_label(stage: &str) -> &'static str", guard)
+        # A pack that closed the game once stays off (every launch, not just the next
+        # one) until the player picks it again.
+        self.assertIn("pub fn block(game_home: &Path, pack: &str)", guard)
+        self.assertIn("pub fn is_blocked(game_home: &Path, pack: &str) -> bool", guard)
+        self.assertIn("shader_guard::is_blocked(home, &name)", sp)
+        # Installing a pack's programs cannot end the run: a panic falls back instead.
+        self.assertIn("horizon_client::crash::contain(|| {", sp)
+        # Starling 7f6ef75af, ported: on OpenGL ES a pack whose terrain, composite or final
+        # program the GPU refused does not run (it drew its other passes over a world that
+        # was not its own); it stays picked, so it runs again on Vulkan, and says why once.
+        self.assertIn("fn pack_unfit_on_gl(notes: &[String]) -> Option<&'static str>", sp)
+        self.assertIn('const NEEDED: [&str; 3] = ["gbuffers_terrain", "composite", "final"];', sp)
+        self.assertIn(
+            "fn hold_pack_unfit_on_gl(&mut self, name: &str, dimension: i32, notes: &[String]) -> bool",
+            sp,
+        )
+        self.assertEqual(
+            sp.count("if active && self.hold_pack_unfit_on_gl(&name, dimension, &built_notes)"),
+            2,
+            "the rule runs on both the synchronous and the worker-thread build",
+        )
+        # The launch marker is not blamed on a pack that never ran.
+        held = sp.split("fn hold_pack_unfit_on_gl")[1].split("fn use_shader_fallback")[0]
+        self.assertIn("self.native_shaders.guard_frame_eligible = true;", held)
+
+        # Starling, ported: the old pack targets are freed (and the GPU waited for) before the
+        # new set is made, so a size change (menu -> world) never holds a pack's video memory
+        # twice: that resize ran the phone out of memory and killed the process.
+        post = _read_repo_file("crates/horizon-client-render/src/gfx/pack_post.rs")
+        resize = post.split("fn resize(&mut self, device: &wgpu::Device, size: [u32; 2])")[1]
+        resize = resize.split("let full_chain =")[0]
+        self.assertIn("if self.targets.take().is_some() {", resize)
+        self.assertIn(
+            "let _ = device.poll(wgpu::PollType::wait_indefinitely());", resize
+        )
+
+        # Starling d9faa221c, ported: Turn Off Heavy Packs, the safeguard as a switch, on by
+        # default and saved only when off; off, a pack that took the GPU down stays picked.
+        graphics = _read_repo_file("crates/horizon-client-render/src/graphics.rs")
+        self.assertIn("pub shader_pack_guard: bool,", graphics)
+        self.assertIn("shader_pack_guard: true,", graphics)
+        self.assertIn(
+            '"shaderPackGuard" => g.shader_pack_guard = flag(g.shader_pack_guard),', graphics
+        )
+        self.assertIn("if !self.shader_pack_guard {", graphics)
+        self.assertIn('text.push_str("shaderPackGuard:false\\n");', graphics)
+        catalog = _read_repo_file("crates/horizon-client/src/android/catalog.rs")
+        self.assertIn("pub shader_pack_guard: bool,", catalog)
+        self.assertIn(
+            "settings.horizon.shader_pack_guard = self.shader_pack_guard;", catalog
+        )
+        pages = _read_repo_file("crates/horizon-client/src/android/launcher_pages.rs")
+        self.assertIn("ToggleShaderPackGuard,", pages)
+        self.assertIn('"Turn Off Heavy Packs",', pages)
+        launcher = _read_repo_file("crates/horizon-client/src/android/launcher.rs")
+        self.assertIn("if !catalog.config.shader_pack_guard {", launcher)
+        # With the safeguard off the pack is neither turned off nor blocked.
+        off = launcher.split("if !catalog.config.shader_pack_guard {")[1]
+        off = off.split("} else {")[0]
+        self.assertNotIn("shader_guard::block(", off)
 
         # Virtual Mouse OFF is final: no menu, input host or in-game toggle may revive it.
         touch_ui = _read_repo_file("crates/horizon-client/src/touch_ui.rs")

@@ -3778,9 +3778,51 @@ impl PackPost {
             }
             return;
         }
+        // Free the old targets before making the new ones: a pack with large buffers cannot
+        // hold both sets at once on a card it otherwise fits (the set made at the menu's size
+        // and the world's, at a world load), and the driver then kills the process instead of
+        // failing the allocation. The bind groups hold the old views too, and the GPU may still
+        // be using them, so wait for it; a resize is rare.
+        if self.targets.take().is_some() {
+            self.forget_groups();
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        }
         let sizes: [[u32; 2]; BUFFERS] =
             std::array::from_fn(|i| self.sizes[i].map_or(size, |s| s.resolve(size)));
         let full_chain = |size: [u32; 2]| 32 - size[0].max(size[1]).max(1).leading_zeros();
+        // What this pack asks of the phone, in the log: a pack the device cannot hold is a
+        // driver abort with no error anywhere, so the numbers have to be there to read after.
+        {
+            let mut bytes = 0u64;
+            for i in 0..BUFFERS {
+                if self.used & 1 << i == 0 {
+                    continue;
+                }
+                let levels = if self.mipped & 1 << i != 0 {
+                    full_chain(sizes[i])
+                } else {
+                    1
+                };
+                let texel = u64::from(self.formats[i].block_copy_size(None).unwrap_or(4));
+                let [w, h] = sizes[i].map(u64::from);
+                let one: u64 = (0..levels)
+                    .map(|l| (w >> l).max(1) * (h >> l).max(1) * texel)
+                    .sum();
+                // Both sides of each buffer (`sides`), and the whole mip chain.
+                bytes += one * 2;
+            }
+            let limits = device.limits();
+            log::info!(
+                "shader pack targets: {:.1} MiB at {}x{}, device limits: texture {}, storage buffers {}, color attachments {}, attachment bytes {}",
+                bytes as f64 / (1024.0 * 1024.0),
+                size[0],
+                size[1],
+                limits.max_texture_dimension_2d,
+                limits.max_storage_buffers_per_shader_stage,
+                limits.max_color_attachments,
+                limits.max_color_attachment_bytes_per_sample,
+            );
+        }
         let texture_sized = |label: &str, format, usage, levels, size: [u32; 2]| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),

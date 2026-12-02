@@ -651,25 +651,41 @@ impl Launcher {
         // of being launched again: a shader pack must never be able to close the game.
         let shader_home = catalog.config.game_home(&home);
         if let Some((pack, stage)) = horizon_client::shader_guard::take_pending(&shader_home) {
-            let options = shader_home.join("options.txt");
-            let mut settings = horizon_client::settings::Settings::load(&options);
-            if !settings.horizon.shader_pack.trim().is_empty() {
-                settings.horizon.shader_pack.clear();
-                settings.save(&options);
-            }
-            let mut changed = false;
-            if !catalog.config.shader_compatibility {
-                catalog.config.shader_compatibility = true;
-                changed = true;
-            }
-            if changed && let Err(error) = catalog.config.save(&home) {
-                log::warn!("Could not save shader compatibility: {error}");
-            }
-            horizon_client::android_runtime::configure_shader_compat(true);
             let stage = horizon_client::shader_guard::stage_label(&stage);
-            catalog.status = format!(
-                "Shader pack '{pack}' closed the game {stage}, so it was turned off. Mobile Shader Compatibility is on; you can pick another pack in Shaders."
-            );
+            // Turn Off Heavy Packs, the safeguard as a switch (Settings, Shaders): on, the pack
+            // is turned off and stays off until it is picked again; off, it stays picked and
+            // the next start tries it once more, as the player asked.
+            if !catalog.config.shader_pack_guard {
+                log::warn!(
+                    "shader pack {pack}: closed the game {stage}; it stays picked (Turn Off Heavy Packs is off)"
+                );
+                catalog.status = format!(
+                    "Shader pack '{pack}' closed the game {stage}. Turn Off Heavy Packs is off, so it stays picked and the next start tries it again."
+                );
+            } else {
+                // Turning the pick off only lasts until the player selects the pack again;
+                // the block keeps every launch safe in between, and picking the pack again
+                // is what lifts it (shader_catalog::install).
+                horizon_client::shader_guard::block(&shader_home, &pack);
+                let options = shader_home.join("options.txt");
+                let mut settings = horizon_client::settings::Settings::load(&options);
+                if !settings.horizon.shader_pack.trim().is_empty() {
+                    settings.horizon.shader_pack.clear();
+                    settings.save(&options);
+                }
+                let mut changed = false;
+                if !catalog.config.shader_compatibility {
+                    catalog.config.shader_compatibility = true;
+                    changed = true;
+                }
+                if changed && let Err(error) = catalog.config.save(&home) {
+                    log::warn!("Could not save shader compatibility: {error}");
+                }
+                horizon_client::android_runtime::configure_shader_compat(true);
+                catalog.status = format!(
+                    "Shader pack '{pack}' closed the game {stage}, so it stays off. To keep it on, turn off Turn Off Heavy Packs in Settings. Mobile Shader Compatibility is on; pick a pack in Shaders to try one (the same pack included)."
+                );
+            }
         }
         crate::configure_input_mode(catalog.config.input_host);
         crate::device_runtime::configure(catalog.config.device);

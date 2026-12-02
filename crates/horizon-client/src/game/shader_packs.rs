@@ -192,6 +192,25 @@ pub fn pending_shader_pack_status() -> Option<String> {
     ))
 }
 
+/// The programs a pack cannot do without, of those its build left out (`notes`, as `PackPost`'s
+/// build writes them: "gbuffers_terrain: skipped: ..." or "final: ...; skipped"): the world's
+/// terrain and the passes that make the final image. On OpenGL ES these are what the GPU refuses
+/// (the terrain reads its vertices from 6 storage buffers where GLES allows 4; GLSL ES has no
+/// `noperspective`), and the pack then draws its other programs over a world that is not its
+/// own: black leaves and held items, a plain world under a pack that says it is running.
+fn pack_unfit_on_gl(notes: &[String]) -> Option<&'static str> {
+    const NEEDED: [&str; 3] = ["gbuffers_terrain", "composite", "final"];
+    NEEDED.into_iter().find(|program| {
+        let prefix = format!("{program}: ");
+        notes
+            .iter()
+            .any(|note| note.starts_with(&prefix) && note.contains("skipped"))
+    })
+}
+
+/// The packs already held back on OpenGL ES in this run: each is said once.
+static SAID_UNFIT_ON_GL: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 fn clear_pending_shader_job() {
     SHADER_JOB_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Ok(mut slot) = PENDING_SHADER_JOB.lock() {
@@ -278,11 +297,22 @@ impl Game<'_> {
                     started_ids.elapsed().as_millis()
                 );
                 let mut active = false;
+                let mut built_notes: Vec<String> = Vec::new();
+                self.note_shader_stage("install");
                 if let Some(renderer) = &mut self.renderer {
-                    if let Some((programs, notes)) =
+                    // A pack's programs are not the game's own: whatever building them
+                    // does, it must not end the run. On a panic the pack stays inactive
+                    // and the fallback below takes over.
+                    let installed = horizon_client::crash::contain(|| {
                         renderer.set_shader_pack(dimension, Some(prepared.post), &table)
-                    {
-                        for note in notes {
+                    });
+                    if let Err(panic) = &installed {
+                        log::warn!(
+                            "shader pack {name}: installing its programs panicked: {panic}"
+                        );
+                    }
+                    if let Ok(Some((programs, notes))) = installed {
+                        for note in &notes {
                             log::warn!("shader pack {name}: {note}");
                         }
                         log::info!(
@@ -292,8 +322,14 @@ impl Game<'_> {
                             programs.join(" "),
                             started.elapsed().as_millis()
                         );
+                        built_notes = notes;
                     }
                     active = renderer.has_active_shader_pack();
+                }
+                if active && self.hold_pack_unfit_on_gl(&name, dimension, &built_notes) {
+                    // The pack stays picked; this dimension runs without it (no fallback shader
+                    // either: the world is the engine's own, as if no pack were picked).
+                    return;
                 }
                 if active {
                     self.pack_ids = Some(PackIds {
@@ -350,6 +386,62 @@ impl Game<'_> {
     /// Compatibility mode: keep the selected pack in settings but render with the
     /// engine's own pipelines. No pack program is compiled, installed or submitted.
     fn use_safe_shader_fallback(&mut self, name: &str, dimension: i32) {
+        self.use_shader_fallback(
+            name,
+            dimension,
+            format!(
+                "{name}: Mobile Shader Compatibility is on, so the safe renderer is used instead of the pack's GPU programs (turn it off in Launcher > Settings to load them)."
+            ),
+        );
+    }
+
+    /// On OpenGL ES, a pack whose terrain, composite or final program the GPU refused
+    /// (`pack_unfit_on_gl`) does not run: the world stays the engine's own in this dimension, the
+    /// pack stays picked so it runs again on Vulkan, and the chat says why once per pack.
+    /// Returns whether it was held back.
+    fn hold_pack_unfit_on_gl(&mut self, name: &str, dimension: i32, notes: &[String]) -> bool {
+        let gl = self
+            .renderer
+            .as_ref()
+            .is_some_and(|renderer| renderer.is_gl_backend());
+        let Some(program) = gl.then(|| pack_unfit_on_gl(notes)).flatten() else {
+            return false;
+        };
+        log::warn!(
+            "shader pack {name}: not run on OpenGL ES ({program} could not be made); it stays picked"
+        );
+        self.pack_ids = None;
+        // The pack never ran, so this launch is not one to blame it for: the marker clears as
+        // it does for the other fallbacks (a driver death is the only thing that keeps it).
+        self.native_shaders.guard_frame_eligible = true;
+        if let Some(renderer) = &mut self.renderer {
+            // Marked loaded without a pack: this dimension is not built again.
+            renderer.set_shader_pack(dimension, None, &[]);
+        }
+        let first = {
+            let mut said = SAID_UNFIT_ON_GL
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let first = !said.iter().any(|n| n == name);
+            if first {
+                said.push(name.to_owned());
+            }
+            first
+        };
+        if first {
+            self.system_message(Text::colored(
+                format!(
+                    "{name} can't draw the world on OpenGL ES, so it is off for now. It stays picked and runs on Vulkan (Rendering backend, in the launcher's settings)."
+                ),
+                0xFFAA00,
+            ));
+        }
+        true
+    }
+
+    /// The one place that runs the engine's pipelines instead of a pack's; `message`
+    /// is shown once per pack, so switching packs in a dimension still explains why.
+    fn use_shader_fallback(&mut self, name: &str, dimension: i32, message: String) {
         let announce = self.native_shaders.fallback_name.as_deref() != Some(name);
         let already = self.native_shaders.fallback_dim == Some(dimension)
             && self.native_shaders.fallback_name.as_deref() == Some(name);
@@ -363,12 +455,7 @@ impl Game<'_> {
         self.native_shaders.fallback_dim = Some(dimension);
         self.native_shaders.fallback_name = Some(name.to_owned());
         if announce {
-            self.system_message(Text::colored(
-                format!(
-                    "{name}: Mobile Shader Compatibility is on, so the safe renderer is used instead of the pack's GPU programs (turn it off in Launcher > Settings to load them)."
-                ),
-                0xFFAA33,
-            ));
+            self.system_message(Text::colored(message, 0xFFAA33));
         }
     }
 
@@ -424,6 +511,15 @@ impl Game<'_> {
             active_pack(&self.settings.horizon.shader_pack, &self.settings.mods)
         };
         if self.native_shaders.picked != picked {
+            // Changing the pick while the game runs is the player asking for it, so a
+            // pack that a crash turned off gets its chance again (the in-game Shader
+            // Packs screen lands here; a launch does not, its pick starts empty).
+            if cfg!(target_os = "android")
+                && !self.native_shaders.picked.is_empty()
+                && let Some(home) = Self::options_path().parent()
+            {
+                horizon_client::shader_guard::unblock(home, picked);
+            }
             // Another pack, or none: drop what ran. Arm recovery here too, because
             // players can change packs from the in-game Shader Packs screen.
             self.native_shaders = super::native_shaders::NativeShaders::picking(picked);
@@ -448,6 +544,25 @@ impl Game<'_> {
             Dim::Nether => -1,
             Dim::End => 1,
         };
+        // A pack that closed the game once is not tried again behind the player's back:
+        // it would only close it again. Picking it again (Launcher > Shaders, the pack
+        // screen) unblocks it, so a fix or another pack can still be tried.
+        if cfg!(target_os = "android")
+            && Self::options_path()
+                .parent()
+                .is_some_and(|home| horizon_client::shader_guard::is_blocked(home, &name))
+        {
+            self.note_shader_stage("compat");
+            self.use_shader_fallback(
+                &name,
+                dimension,
+                format!(
+                    "{name} closed the game before, so it is off for safety. Pick it again in Launcher > Shaders (or another pack) to try it once more."
+                ),
+            );
+            self.native_shaders.guard_frame_eligible = true;
+            return PackInputs::default();
+        }
         if cfg!(target_os = "android") && horizon_client::android_runtime::shader_compat() {
             // Mobile Shader Compatibility builds *no* shader pipeline at all. Even a
             // light pack's programs can take a driver down during pipeline creation,
@@ -637,12 +752,25 @@ impl Game<'_> {
                         match gpu_res {
                             Ok(built_pack) => {
                                 let mut active = false;
+                                let mut built_notes: Vec<String> = Vec::new();
                                 self.note_shader_stage("install");
                                 if let Some(renderer) = &mut self.renderer {
-                                    if let Some((programs, notes)) = renderer
-                                        .install_built_shader_pack(dimension, Some(built_pack.built))
-                                    {
-                                        for note in notes {
+                                    // Same as the synchronous path: a panic here is the
+                                    // pack's, not the game's, so it falls back instead of
+                                    // ending the run.
+                                    let installed = horizon_client::crash::contain(|| {
+                                        renderer.install_built_shader_pack(
+                                            dimension,
+                                            Some(built_pack.built),
+                                        )
+                                    });
+                                    if let Err(panic) = &installed {
+                                        log::warn!(
+                                            "shader pack {name}: installing its programs panicked: {panic}"
+                                        );
+                                    }
+                                    if let Ok(Some((programs, notes))) = installed {
+                                        for note in &notes {
                                             log::warn!("shader pack {name}: {note}");
                                         }
                                         log::info!(
@@ -652,8 +780,14 @@ impl Game<'_> {
                                             programs.join(" "),
                                             started.elapsed().as_millis()
                                         );
+                                        built_notes = notes;
                                     }
                                     active = renderer.has_active_shader_pack();
+                                }
+                                if active && self.hold_pack_unfit_on_gl(&name, dimension, &built_notes) {
+                                    // Held back on OpenGL ES: the pack stays picked and this
+                                    // dimension draws the engine's own world.
+                                    return PackInputs::default();
                                 }
                                 if active {
                                     self.pack_ids = Some(PackIds {

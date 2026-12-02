@@ -11,9 +11,84 @@ use std::path::{Path, PathBuf};
 
 /// Written in the game home directory, next to `options.txt`.
 pub const PENDING_FILE: &str = "shader-pack.pending";
+/// The packs that closed the game once, one name a line. Turning a pack off at the
+/// next launcher start only helps until the player picks it again from the pack
+/// screen; this keeps the answer so that picking it again is an explicit choice and
+/// every launch in between stays safe.
+pub const BLOCKED_FILE: &str = "shader-pack.blocked";
+/// Names kept: a pack file name is short, and the list only grows by crashes.
+const BLOCKED_MAX: usize = 32;
 
 pub fn pending_path(game_home: &Path) -> PathBuf {
     game_home.join(PENDING_FILE)
+}
+
+pub fn blocked_path(game_home: &Path) -> PathBuf {
+    game_home.join(BLOCKED_FILE)
+}
+
+/// The pack names known to have closed the game in this game folder.
+pub fn blocked(game_home: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(blocked_path(game_home)) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let name = line.trim();
+        if name.is_empty() || names.iter().any(|n| n == name) {
+            continue;
+        }
+        names.push(name.to_owned());
+        if names.len() == BLOCKED_MAX {
+            break;
+        }
+    }
+    names
+}
+
+/// Whether `pack` closed the game before and has not been picked again since.
+pub fn is_blocked(game_home: &Path, pack: &str) -> bool {
+    let pack = pack.trim();
+    !pack.is_empty() && blocked(game_home).iter().any(|name| name == pack)
+}
+
+/// Remembers that `pack` closed the game. A name with a line break in it would split
+/// the file, so such a name is not kept (the pending marker still turns it off once).
+pub fn block(game_home: &Path, pack: &str) {
+    let pack = pack.trim();
+    if pack.is_empty() || pack.contains(['\n', '\r']) {
+        return;
+    }
+    let mut names = blocked(game_home);
+    if names.iter().any(|name| name == pack) {
+        return;
+    }
+    names.push(pack.to_owned());
+    if names.len() > BLOCKED_MAX {
+        let excess = names.len() - BLOCKED_MAX;
+        names.drain(..excess);
+    }
+    let _ = std::fs::create_dir_all(game_home);
+    let _ = std::fs::write(blocked_path(game_home), names.join("\n"));
+}
+
+/// The player picked `pack` again: it may be tried once more.
+pub fn unblock(game_home: &Path, pack: &str) {
+    let pack = pack.trim();
+    if pack.is_empty() {
+        return;
+    }
+    let names = blocked(game_home);
+    if !names.iter().any(|name| name == pack) {
+        return;
+    }
+    let kept: Vec<String> = names.into_iter().filter(|name| name != pack).collect();
+    let path = blocked_path(game_home);
+    if kept.is_empty() {
+        let _ = std::fs::remove_file(path);
+    } else {
+        let _ = std::fs::write(path, kept.join("\n"));
+    }
 }
 
 /// Notes that `pack` is being launched. The name is stored so the recovery
@@ -112,6 +187,39 @@ mod tests {
             Some(("Complementary".to_owned(), "pipelines".to_owned()))
         );
         assert_eq!(take_pending(&home), None);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_pack_that_closed_the_game_stays_blocked_until_it_is_picked_again() {
+        let home = tmp();
+        assert!(!is_blocked(&home, "BSL"));
+        block(&home, "BSL");
+        block(&home, "BSL");
+        assert!(is_blocked(&home, "BSL"));
+        assert_eq!(blocked(&home), vec!["BSL".to_owned()]);
+        // Another pack is not affected.
+        assert!(!is_blocked(&home, "Complementary"));
+        unblock(&home, "BSL");
+        assert!(!is_blocked(&home, "BSL"));
+        assert_eq!(blocked(&home), Vec::<String>::new());
+        assert!(!blocked_path(&home).exists());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn blocked_names_keep_one_per_line_and_drop_line_breaks() {
+        let home = tmp();
+        block(&home, "  ");
+        block(&home, "two\nlines");
+        block(&home, " Sildur's Vibrant ");
+        assert_eq!(blocked(&home), vec!["Sildur's Vibrant".to_owned()]);
+        // A half-written file (no trailing newline) is still read.
+        std::fs::write(blocked_path(&home), "BSL\nComplementary").unwrap();
+        assert_eq!(
+            blocked(&home),
+            vec!["BSL".to_owned(), "Complementary".to_owned()]
+        );
         let _ = std::fs::remove_dir_all(home);
     }
 
