@@ -152,7 +152,7 @@ jobs:
           log = Path(os.environ['RUNNER_TEMP']) / 'volt-debug-build.log'
           if log.is_file():
               lines = log.read_text(errors='replace').splitlines()
-              hits = [i for i, l in enumerate(lines) if 'error[' in l or l.lstrip().startswith('error:') or 'FAILURE:' in l or '.java:' in l]
+              hits = [i for i, l in enumerate(lines) if 'error[' in l or l.lstrip().startswith('error:') or 'FAILURE:' in l or '.java:' in l or 'Debug APK failed' in l or 'Traceback (most recent call last)' in l]
               if not hits:
                   hits = [max(0, len(lines) - 10)]
               for idx in hits[:40]:
