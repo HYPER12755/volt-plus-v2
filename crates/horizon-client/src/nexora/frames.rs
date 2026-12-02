@@ -2,10 +2,10 @@
 //! (`tools/nexora_assets.py`), JPEG frames at a steady rate. A worker decodes
 //! them a few ahead of the frame being shown; the title draws one a frame
 //! through the HUD's video texture ([`crate::nexora::title`]).
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, atomic::{AtomicBool, AtomicU32, Ordering}};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub struct Clip {
@@ -46,17 +46,14 @@ impl Clip {
     }
 }
 
-/// Frames decoded ahead of the one being shown: the worker waits past this many.
-const AHEAD: usize = 4;
-
+/// Decoder follows the playback clock instead of decoding every missed frame.
+/// This prevents a slow phone from falling permanently behind the audio.
 pub struct Player {
     clip: Clip,
     receiver: Receiver<(u32, Vec<u8>)>,
-    /// Decoded frames not shown yet, by index.
-    ready: HashMap<u32, Arc<Vec<u8>>>,
-    /// The frame on the GPU, to put up again when the renderer was rebuilt.
+    wanted: Arc<AtomicU32>,
+    alive: Arc<AtomicBool>,
     last: Option<Vec<u8>>,
-    /// The upload generation `last` went up in ([`generation`]).
     uploaded_in: u64,
 }
 
@@ -77,15 +74,11 @@ fn generation() -> u64 {
 impl Player {
     /// Starts the clip's decoder.
     pub fn start(clip: Clip) -> Self {
-        let (sender, receiver) = mpsc::sync_channel(AHEAD);
-        spawn(&clip, sender);
-        Self {
-            clip,
-            receiver,
-            ready: HashMap::new(),
-            last: None,
-            uploaded_in: 0,
-        }
+        let (sender, receiver) = mpsc::sync_channel(2);
+        let wanted = Arc::new(AtomicU32::new(0));
+        let alive = Arc::new(AtomicBool::new(true));
+        spawn(&clip, sender, wanted.clone(), alive.clone());
+        Self { clip, receiver, wanted, alive, last: None, uploaded_in: 0 }
     }
 
     pub fn clip(&self) -> &Clip {
@@ -95,81 +88,54 @@ impl Player {
     /// The frame to show at `t` seconds: `Some` when it is one not shown
     /// yet, to upload; `None` keeps the last one on the GPU.
     pub fn frame(&mut self, t: f32) -> Option<Vec<u8>> {
-        let expected = (self.clip.width as usize * self.clip.height as usize * 4).max(4);
-        while let Ok((index, rgba)) = self.receiver.try_recv() {
-            if index < self.clip.frames && rgba.len() == expected {
-                self.ready.insert(index, Arc::new(rgba));
-            }
+        self.wanted.store(self.clip.index_at(t), Ordering::Relaxed);
+        let expected = self.clip.width as usize * self.clip.height as usize * 4;
+        let mut newest = None;
+        while let Ok((_, rgba)) = self.receiver.try_recv() {
+            if rgba.len() == expected { newest = Some(rgba); }
         }
-        let index = self.clip.index_at(t);
-        // Only the frames ahead of the one shown stay: a looping worker would
-        // fill the map behind it otherwise.
-        let frames = self.clip.frames.max(1);
-        self.ready.retain(|&i, _| {
-            let ahead = if i >= index {
-                i - index
-            } else {
-                frames - index + i
-            };
-            ahead as usize <= AHEAD + 1
-        });
-        let fresh = self.ready.remove(&index).and_then(|frame| Arc::try_unwrap(frame).ok());
-        match fresh {
-            Some(frame) => {
-                self.last = Some(frame.clone());
-                self.uploaded_in = generation();
-                Some(frame)
-            }
-            None if self.uploaded_in != generation() => {
-                self.uploaded_in = generation();
-                self.last.clone()
-            }
-            None => None,
+        if let Some(frame) = newest {
+            self.last = Some(frame.clone());
+            self.uploaded_in = generation();
+            Some(frame)
+        } else if self.uploaded_in != generation() {
+            self.uploaded_in = generation();
+            self.last.clone()
+        } else {
+            None
         }
     }
 }
 
-// `Player` dropping closes the channel: the worker's next send fails and it ends.
-fn spawn(clip: &Clip, sender: SyncSender<(u32, Vec<u8>)>) {
+impl Drop for Player {
+    fn drop(&mut self) { self.alive.store(false, Ordering::Relaxed); }
+}
+
+fn spawn(clip: &Clip, sender: SyncSender<(u32, Vec<u8>)>, wanted: Arc<AtomicU32>, alive: Arc<AtomicBool>) {
     let clip = clip.clone();
-    let spawned = std::thread::Builder::new()
-        .name("Nexora frames".into())
-        .spawn(move || {
-            let mut index = 0u32;
-            loop {
-                let path = clip.dir.join(format!("{:05}.jpg", index + 1));
-                let decoded = std::fs::read(&path)
-                    .ok()
-                    .and_then(|bytes| {
-                        image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
-                            .ok()
-                    })
-                    .map(|image| image.to_rgba8().into_raw());
-                match decoded {
-                    Some(rgba) => {
-                        if sender.send((index, rgba)).is_err() {
-                            return;
-                        }
-                    }
-                    None => {
-                        log::warn!("Nexora: frame {} is missing or unreadable", path.display());
-                        // Still advance, so a bad frame skips rather than stalls.
-                        if sender.send((index, Vec::new())).is_err() {
-                            return;
-                        }
-                    }
-                }
-                index += 1;
-                if index >= clip.frames {
-                    if clip.loop_ {
-                        index = 0;
-                    } else {
-                        return;
-                    }
-                }
+    let spawned = std::thread::Builder::new().name("Nexora frames".into()).spawn(move || {
+        let mut decoded_index = None;
+        while alive.load(Ordering::Relaxed) {
+            let index = wanted.load(Ordering::Relaxed);
+            if decoded_index == Some(index) {
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
             }
-        });
-    if let Err(error) = spawned {
-        log::warn!("Nexora: cannot start the frame decoder: {error}");
-    }
+            let path = clip.dir.join(format!("{:05}.jpg", index + 1));
+            let decoded = std::fs::read(&path).ok()
+                .and_then(|bytes| image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok())
+                .map(|image| image.to_rgba8().into_raw());
+            decoded_index = Some(index);
+            if let Some(rgba) = decoded {
+                match sender.try_send((index, rgba)) {
+                    Ok(()) => {},
+                    Err(TrySendError::Full(_)) => { decoded_index = None; std::thread::sleep(Duration::from_millis(4)); },
+                    Err(TrySendError::Disconnected(_)) => break,
+                }
+            } else {
+                log::warn!("Nexora: frame {} is missing or unreadable", path.display());
+            }
+        }
+    });
+    if let Err(error) = spawned { log::warn!("Nexora: cannot start the frame decoder: {error}"); }
 }

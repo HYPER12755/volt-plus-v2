@@ -157,5 +157,5 @@ then run:
 ```sh
 python3 tools/nexora_assets.py --intro intro.mp4 --background creature.mp4 \
   --loading design/nexora/loading-screen.png \
-  --out crates/horizon-client/assets/nexora --intro-fps 30 --width 1280
+  --out crates/horizon-client/assets/nexora --intro-fps 30 --width 854
 ```

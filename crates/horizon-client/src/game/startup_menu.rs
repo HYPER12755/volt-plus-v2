@@ -33,6 +33,8 @@ pub(super) struct StartupMenu {
     pub(super) frame_graph: horizon_client::perf_overlay::FrameGraph,
     pub(super) last_frame: Option<Instant>,
     title: Option<Title>,
+    #[cfg(target_os = "android")]
+    nexora: Option<horizon_client::nexora::title::State>,
     options: OptionsUi,
     options_open: bool,
     /// The credits from Credits & Attribution, and their last frame.
@@ -184,6 +186,10 @@ impl StartupMenu {
         #[cfg(target_os = "android")]
         {
             self.audio = None;
+            if let Some(mut state) = self.nexora.take() {
+                state.audio_handoff();
+                game.nexora = Some(state);
+            }
             game.music = std::mem::take(&mut self.music);
         }
         game.frame_graph = std::mem::take(&mut self.frame_graph);
@@ -1403,6 +1409,14 @@ impl Loading {
         event_loop: &dyn EventLoopCtl,
         event: WindowEvent,
     ) -> Result<()> {
+        // Do not allow a tap intended for the loading screen to activate a
+        // hidden title button while the reveal is playing.
+        #[cfg(target_os = "android")]
+        if self.menu.nexora.as_ref().is_some_and(|state| !matches!(state.phase, horizon_client::nexora::title::Phase::Title)) {
+            if matches!(&event, WindowEvent::MouseInput { .. } | WindowEvent::Touch(_) | WindowEvent::KeyboardInput { .. }) {
+                return Ok(());
+            }
+        }
         #[cfg(target_os = "android")]
         match &event {
             WindowEvent::Touch(_) => crate::touch_input(true),
@@ -2694,6 +2708,26 @@ impl Loading {
                 .options
                 .draw(&self.settings, batch, &gui.atlas, self.menu.cursor);
         } else if let Some(title) = &mut self.menu.title {
+            #[cfg(target_os = "android")]
+            let show_title = if title.nexora && title.is_main() {
+                let name = self.options.as_ref().map_or_else(|| "Player".to_owned(), |o| o.player_name());
+                let state = self.menu.nexora.get_or_insert_with(horizon_client::nexora::title::State::new);
+                state.draw(batch, &gui.atlas, self.menu.cursor, &name);
+                let requests = state.requests().to_vec();
+                state.clear_requests();
+                horizon_client::nexora::title::apply(&requests, self.menu.audio.as_mut(), &mut state.voices);
+                matches!(state.phase, horizon_client::nexora::title::Phase::Title)
+            } else {
+                if let Some(mut state) = self.menu.nexora.take() {
+                    state.leave();
+                    let requests = state.requests().to_vec();
+                    horizon_client::nexora::title::apply(&requests, self.menu.audio.as_mut(), &mut state.voices);
+                }
+                true
+            };
+            #[cfg(not(target_os = "android"))]
+            let show_title = true;
+            if !show_title { return; }
             title.poll_backup();
             if std::mem::take(&mut title.onboarding_finished) {
                 // Options.onboardingAccessibilityFinished.

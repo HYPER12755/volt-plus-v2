@@ -71,10 +71,9 @@ pub fn draw(batch: &mut HudBatch, atlas: &HudAtlas, fraction: f32) {
         return;
     };
     let (pw, ph, pixels) = picture;
-    // The whole picture, centred: "contain", as the clips are drawn.
-    let scale = (w / pw as f32).min(h / ph as f32);
-    let (dw, dh) = (pw as f32 * scale, ph as f32 * scale);
-    let (x, y) = ((w - dw) / 2.0, (h - dh) / 2.0);
+    // Stretch to the full viewport so neither the artwork nor the progress bar
+    // is cropped or letterboxed on ultrawide Android devices.
+    let (x, y, dw, dh) = (0.0, 0.0, w, h);
     let upload = with(|s| {
         if s.uploaded.get() {
             None

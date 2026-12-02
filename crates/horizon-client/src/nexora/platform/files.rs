@@ -343,7 +343,7 @@ fn portrait() -> Option<Avatar> {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
-        .is_some_and(|p| p.rendered.elapsed() > Duration::from_millis(120));
+        .is_some_and(|p| p.rendered.elapsed() > Duration::from_millis(250));
     if (DIRTY.load(Ordering::Relaxed) || animate) && !BUSY.swap(true, Ordering::Relaxed) {
         DIRTY.store(false, Ordering::Relaxed);
         CAPE_FRAME.fetch_add(1, Ordering::Relaxed);
@@ -379,17 +379,23 @@ fn render_async() {
     std::thread::Builder::new()
         .name("Nexora portrait".into())
         .spawn(move || {
-            let skin = selection
+            let appearance = crate::skins::appearance::current();
+            let skin = appearance.as_ref().and_then(|a| a.skin_png.as_ref())
+                .and_then(|bytes| wardrobe::read_skin(bytes).ok())
+                .or_else(|| selection
                 .skin
                 .as_ref()
                 .and_then(|id| Library::image(&root, id).ok())
                 .and_then(|path| std::fs::read(path).ok())
-                .and_then(|bytes| wardrobe::read_skin(&bytes).ok())
+                .and_then(|bytes| wardrobe::read_skin(&bytes).ok()))
                 .unwrap_or_else(wardrobe::default_skin);
-            let cape = if selection.hide_cape {
+            let cape = if appearance.as_ref().is_some_and(|a| a.hide_cape) || selection.hide_cape {
                 None
             } else {
-                selection
+                appearance.as_ref().and_then(|a| a.cape_png.as_ref())
+                    .and_then(|bytes| wardrobe::read_cape_sheet(bytes).ok())
+                    .map(|(sheet, _)| wardrobe::cape_frame_raw(&sheet, CAPE_FRAME.load(Ordering::Relaxed) as usize))
+                    .or_else(|| selection
                     .cape
                     .as_ref()
                     .and_then(|id| Library::image(&root, id).ok())
@@ -397,12 +403,13 @@ fn render_async() {
                     .and_then(|bytes| wardrobe::read_cape_sheet(&bytes).ok())
                     .map(|(sheet, _)| {
                         wardrobe::cape_frame_raw(&sheet, CAPE_FRAME.load(Ordering::Relaxed) as usize)
-                    })
+                    }))
             };
+            let model = appearance.as_ref().and_then(|a| a.skin.as_ref()).map(|(_, slim)| if *slim { Model::Slim } else { Model::Classic }).unwrap_or(selection.model);
             let frame = preview::render_prepared(
                 &skin,
                 cape.as_ref(),
-                selection.model,
+                model,
                 camera(),
                 PORTRAIT_SIZE,
                 library.wavey_capes,

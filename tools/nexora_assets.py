@@ -330,9 +330,8 @@ def main() -> None:
     parser.add_argument("--intro-fps", type=float, default=30.0, help="frames a second kept for the reveal (default 30)")
     parser.add_argument("--background-fps", type=float, default=None, help="frames a second kept for the loop (default: the clip's)")
     parser.add_argument("--audio-rate", type=int, default=24000, help="hertz of the sound's PCM (default 24000)")
-    parser.add_argument("--width", type=int, default=1280,
-                        help="frames are scaled to this width (even), keeping the clip's shape (default 1280; the "
-                             "title draws them fitted to the window, so 1280x720 is enough and a third of 1080p's bytes)")
+    parser.add_argument("--width", type=int, default=854,
+                        help="frames are scaled to this width (even), keeping the clip's shape (default 854, optimized for mobile)")
     parser.add_argument("--bar", type=float, nargs=4, metavar=("X0", "Y0", "X1", "Y1"),
                         help="the loading bar on the picture, in pixels (default: the design's 270 520 1275 545)")
     args = parser.parse_args()

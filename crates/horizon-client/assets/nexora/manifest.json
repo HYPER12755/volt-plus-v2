@@ -18,8 +18,8 @@
   "intro": {
     "dir": "intro",
     "fps": 30.0,
-    "width": 1280,
-    "height": 720,
+    "width": 854,
+    "height": 480,
     "frames": 240,
     "audio": "intro/audio.f32",
     "audio_rate": 24000,
@@ -28,8 +28,8 @@
   "background": {
     "dir": "background",
     "fps": 30.0,
-    "width": 1280,
-    "height": 720,
+    "width": 854,
+    "height": 480,
     "frames": 389,
     "audio": "background/audio.f32",
     "audio_rate": 24000,

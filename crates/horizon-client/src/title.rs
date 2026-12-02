@@ -450,6 +450,7 @@ pub struct Title {
     /// left, Survival first, Customize under the character at the right; the logo and the
     /// backdrop are the clips', drawn by `game`. Off, the title is Horizon's.
     pub nexora: bool,
+    nexora_hover: RefCell<(std::time::Instant, std::collections::HashMap<u8, f32>)>,
     /// CreateWorldScreen's Experiments screen, over Create New World.
     experiments: RefCell<Option<experiments::ExperimentsScreen>>,
     /// ConfirmExperimentalFeaturesScreen, over Create New World.
@@ -739,6 +740,7 @@ impl Title {
             onboarding_finished: false,
             focused_button: None,
             nexora: false,
+            nexora_hover: RefCell::new((std::time::Instant::now(), Default::default())),
             experiments: RefCell::new(None),
             confirm_experiments: RefCell::new(None),
             preparing: false,
@@ -3025,6 +3027,14 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 cursor,
             ),
         }
+        let nexora_buttons = self.nexora && matches!(self.mode, Mode::Main);
+        let delta = if nexora_buttons {
+            let mut animation = self.nexora_hover.borrow_mut();
+            let now = std::time::Instant::now();
+            let delta = now.duration_since(animation.0).as_secs_f32().min(0.1);
+            animation.0 = now;
+            delta
+        } else { 0.0 };
         for b in self.buttons(w, h) {
             crate::widgets::record(&b.label, [b.x, b.y, b.w, 20.0], b.enabled);
             let inside =
@@ -3041,7 +3051,29 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 "gui/sprites/widget/button"
             };
             // Nine-slice approximation: left and right halves of the 200-wide sprite.
-            if let Some(r) = atlas.sprites.get(sprite).copied() {
+            if nexora_buttons {
+                let glow = {
+                    let mut animation = self.nexora_hover.borrow_mut();
+                    let value = animation.1.entry(b.id).or_insert(0.0);
+                    let target = if hover { 1.0 } else { 0.0 };
+                    *value += (target - *value) * (1.0 - (-delta * 10.0).exp());
+                    *value
+                };
+                if glow > 0.01 {
+                    for layer in (1..=3).rev() {
+                        let pad = layer as f32 * 1.5;
+                        let alpha = (glow * (20.0 + (4 - layer) as f32 * 10.0)) as u8;
+                        batch.fill(atlas, b.x - pad, b.y - pad, b.w + 2.0 * pad, 20.0 + 2.0 * pad, rgba(255, 25, 45, alpha));
+                    }
+                }
+                let intensity = if b.enabled { 1.0 } else { 0.48 };
+                let edge = (135.0 + 110.0 * glow) * intensity;
+                batch.fill(atlas, b.x, b.y, b.w, 20.0, rgba(edge as u8, (26.0 + glow * 48.0) as u8, (42.0 + glow * 50.0) as u8, 240));
+                batch.fill_gradient(atlas, (b.x + 1.0, b.y + 1.0, b.w - 2.0, 18.0),
+                    rgba((105.0 + glow * 65.0) as u8, 17, 30, (230.0 * intensity) as u8),
+                    rgba((45.0 + glow * 38.0) as u8, 3, 12, (240.0 * intensity) as u8));
+                batch.fill(atlas, b.x + 2.0, b.y + 2.0, b.w - 4.0, 1.0, rgba(255, 150, 155, (50.0 + glow * 100.0) as u8));
+            } else if let Some(r) = atlas.sprites.get(sprite).copied() {
                 let half = b.w / 2.0;
                 let mut left = r;
                 left.u1 = r.u0 + (r.u1 - r.u0) * (half / r.w as f32);

@@ -49,6 +49,7 @@ pub enum Request {
         clip: &'static str,
         looping: bool,
         volume: f32,
+        offset: f32,
     },
     Stop(&'static str),
 }
@@ -116,6 +117,7 @@ impl State {
                 clip: "intro",
                 looping: false,
                 volume: INTRO_VOLUME,
+                offset: 0.0,
             });
         } else {
             self.begin_title();
@@ -133,7 +135,20 @@ impl State {
                 clip: "background",
                 looping: true,
                 volume: BACKGROUND_VOLUME,
+                offset: 0.0,
             });
+        }
+    }
+
+    /// The startup menu's audio device is replaced at handoff. Restart the
+    /// current track on the game's mixer, without replaying the intro visually.
+    pub fn audio_handoff(&mut self) {
+        self.voices = Voices::default();
+        self.requests.clear();
+        match self.phase {
+            Phase::Intro => self.requests.push(Request::Play { clip: "intro", looping: false, volume: INTRO_VOLUME, offset: self.since.elapsed().as_secs_f32() }),
+            Phase::Title => self.requests.push(Request::Play { clip: "background", looping: true, volume: BACKGROUND_VOLUME, offset: self.since.elapsed().as_secs_f32() }),
+            Phase::Finish { .. } => {}
         }
     }
 
@@ -326,7 +341,7 @@ pub fn avatar_rect(w: f32, h: f32) -> [f32; 4] {
 
 /// The title's buttons: Horizon's, Survival first, stacked at the lower left,
 /// and Customize at the right under the character. The ids are the title's.
-pub fn main_buttons(w: f32, h: f32, allows_multiplayer: bool) -> Vec<Button> {
+pub(crate) fn main_buttons(_w: f32, h: f32, allows_multiplayer: bool) -> Vec<Button> {
     let b = |x: f32, y: f32, w: f32, label: &str, enabled: bool, id: u8| Button {
         x,
         y,
@@ -389,8 +404,6 @@ pub fn main_buttons(w: f32, h: f32, allows_multiplayer: bool) -> Vec<Button> {
         "VPN"
     };
     buttons.push(b(cx + 38.0, top + 72.0, 62.0, vpn_label, true, 8));
-    let [_, ay, _, ah] = avatar_rect(w, h);
-    buttons.push(b(w - 16.0 - 150.0, ay + ah + 8.0, 150.0, "Customize", true, CUSTOMIZE_ID));
     buttons
 }
 
@@ -429,7 +442,7 @@ pub fn apply(requests: &[Request], audio: Option<&mut Audio>, voices: &mut Voice
     };
     for request in requests {
         match request {
-            Request::Play { clip, looping, volume } => {
+            Request::Play { clip, looping, volume, offset } => {
                 let slot = voices.slot(clip);
                 if slot.is_some_and(|channel| audio.samples_playing(channel)) {
                     continue;
@@ -437,7 +450,16 @@ pub fn apply(requests: &[Request], audio: Option<&mut Audio>, voices: &mut Voice
                 let Some((samples, rate)) = clip_audio(clip) else {
                     continue;
                 };
-                let samples = Arc::try_unwrap(samples).unwrap_or_else(|shared| (*shared).clone());
+                let mut samples = Arc::try_unwrap(samples).unwrap_or_else(|shared| (*shared).clone());
+                if !samples.is_empty() {
+                    let at = (*offset * rate as f32).max(0.0) as usize;
+                    if *looping {
+                        let start = at % samples.len();
+                        samples.rotate_left(start);
+                    } else {
+                        samples.drain(..at.min(samples.len()));
+                    }
+                }
                 *slot = audio.play_samples_looping(samples, rate, *volume, *looping);
             }
             Request::Stop(clip) => {
