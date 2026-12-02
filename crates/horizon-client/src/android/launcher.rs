@@ -1472,7 +1472,7 @@ impl Launcher {
             }
             self.wardrobe
                 .prepare_game(&self.catalog.config.name, &game_home)?;
-            let extra_arguments = if crate::PUBLIC_BUILD {
+            let mut extra_arguments = if crate::PUBLIC_BUILD {
                 Vec::new()
             } else {
                 match std::fs::read(self.home.join("android-launch.json")) {
@@ -1481,6 +1481,15 @@ impl Launcher {
                     Err(e) => return Err(e.into()),
                 }
             };
+            // "Launch with Nexora": the game runs with `--nexora`, and finds this
+            // launcher's wardrobe (the Customize panel's skins and capes) by its home.
+            if self.catalog.config.launch_with_nexora {
+                extra_arguments.push("--nexora".into());
+            }
+            // The game runs in this process: tell Nexora's Customize where the
+            // wardrobe is, whatever the switch says (so turning it on later is enough).
+            horizon_client::nexora::platform::set_launcher_home(&self.home);
+            horizon_client::nexora::platform::set_game_home(&self.catalog.config.game_home(&self.home));
 
             self.audio = None;
             self.error = None;

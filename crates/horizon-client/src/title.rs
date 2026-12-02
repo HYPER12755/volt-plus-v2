@@ -383,6 +383,8 @@ pub enum Action {
         dir: PathBuf,
         selected: Vec<String>,
     },
+    /// Nexora's Customize button: the skin, the cape and the account, over the title.
+    Customize,
 }
 pub struct Title {
     pub mode: Mode,
@@ -444,6 +446,10 @@ pub struct Title {
     pub onboarding_finished: bool,
     /// Focused button id, for keyboard navigation.
     pub focused_button: Option<u8>,
+    /// Nexora's title screen (the launcher's "Launch with Nexora"): the buttons at the lower
+    /// left, Survival first, Customize under the character at the right; the logo and the
+    /// backdrop are the clips', drawn by `game`. Off, the title is Horizon's.
+    pub nexora: bool,
     /// CreateWorldScreen's Experiments screen, over Create New World.
     experiments: RefCell<Option<experiments::ExperimentsScreen>>,
     /// ConfirmExperimentalFeaturesScreen, over Create New World.
@@ -455,15 +461,15 @@ pub struct Title {
     reopen_data_packs: bool,
 }
 pub(crate) struct Button {
-    x: f32,
-    y: f32,
-    w: f32,
-    label: String,
-    enabled: bool,
-    id: u8,
-    icon: Option<(&'static str, f32)>,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) w: f32,
+    pub(crate) label: String,
+    pub(crate) enabled: bool,
+    pub(crate) id: u8,
+    pub(crate) icon: Option<(&'static str, f32)>,
     /// `SpriteIconButton.TextAndIcon`: the icon at the right end, the text centred.
-    trailing: Option<(&'static str, f32)>,
+    pub(crate) trailing: Option<(&'static str, f32)>,
 }
 /// Java String.hashCode for text seeds (WorldOptions.parseSeed).
 pub fn parse_seed(text: &str) -> Option<i64> {
@@ -657,6 +663,28 @@ impl Title {
         }
         self
     }
+    /// The title as Nexora's (see [`Title::nexora`]).
+    pub fn with_nexora(mut self) -> Self {
+        self.nexora = true;
+        self
+    }
+    /// Whether this is the main title screen (`Mode::Main`), where Nexora draws its
+    /// clips behind and its character beside the buttons; the other modes draw
+    /// their own background over it.
+    pub fn is_main(&self) -> bool {
+        matches!(self.mode, Mode::Main) && !self.preparing
+    }
+
+    /// The title as Nexora's when the game runs with `--nexora`
+    /// ([`crate::nexora::enabled`]) and its clips are there ([`crate::nexora::clips`]);
+    /// without them the title is Horizon's, whatever the launcher asked.
+    pub fn when_nexora(self) -> Self {
+        if crate::nexora::enabled() && crate::nexora::clips().is_some() {
+            self.with_nexora()
+        } else {
+            self
+        }
+    }
     pub fn new(saves: PathBuf, resources: &Path) -> Self {
         vpn::restore_saved_vpn();
         use chrono::Datelike;
@@ -710,6 +738,7 @@ impl Title {
             rules: RefCell::new(None),
             onboarding_finished: false,
             focused_button: None,
+            nexora: false,
             experiments: RefCell::new(None),
             confirm_experiments: RefCell::new(None),
             preparing: false,
@@ -1584,6 +1613,9 @@ impl Title {
         };
         match &self.mode {
             Mode::Main => {
+                if self.nexora {
+                    return crate::nexora::title::main_buttons(w, h, self.allows_multiplayer);
+                }
                 let cx = (w / 2.0).floor();
                 let y = (h / 4.0).floor() + 48.0;
                 let mut buttons = vec![
@@ -2321,8 +2353,11 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         }
         match &self.mode {
             Mode::Main => {
-                draw_logo(atlas, batch, w);
-                if !hide_splash && let Some(splash) = self.splash.as_deref() {
+                // Nexora's logo and backdrop are its clips', drawn by `game` before this.
+                if !self.nexora {
+                    draw_logo(atlas, batch, w);
+                }
+                if !self.nexora && !hide_splash && let Some(splash) = self.splash.as_deref() {
                     let tw = HudBatch::text_width(atlas, splash);
                     let start = batch.vertices.len();
                     batch.text(
@@ -2356,7 +2391,8 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 );
                 #[cfg(not(target_os = "android"))]
                 let version = format!("Horizon {} (Rust)", horizon_core::VANILLA_VERSION);
-                batch.text(atlas, &version, 2.0, h - 10.0, u32::MAX, true);
+                // Nexora's buttons fill the lower left: its version sits at the top left.
+                batch.text(atlas, &version, 2.0, if self.nexora { 2.0 } else { h - 10.0 }, u32::MAX, true);
                 // A nightly names its build in the top-left corner, the one spot no button reaches at any GUI
                 // scale, so screenshots and reports say which build they come from.
                 if let Some(nightly) = horizon_core::release::nightly_label() {
@@ -3223,6 +3259,8 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 Action::None
             }
             (Mode::Main, Some(2)) => Action::Quit,
+            // Nexora's Customize button (its layout alone has id 60).
+            (Mode::Main, Some(crate::nexora::title::CUSTOMIZE_ID)) => Action::Customize,
             (Mode::BanNotice(_), Some(id @ 120..=122)) => {
                 // BanNoticeScreens' callback: Open in Browser opens the link, Copy copies it
                 // and answers no; all of them run `next`.

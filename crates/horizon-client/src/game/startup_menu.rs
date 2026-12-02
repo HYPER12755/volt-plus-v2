@@ -150,7 +150,8 @@ impl StartupMenu {
             let mut title = Title::new(
                 std::env::current_dir().unwrap_or_default().join("saves"),
                 &self.root,
-            );
+            )
+            .when_nexora();
             title.last_server = settings.file.string("lastServer");
             title.skip_multiplayer_warning = settings.file.bool("skipMultiplayerWarning");
             // Gui.addInitialScreens: the accessibility onboarding comes first.
@@ -2612,8 +2613,12 @@ impl Loading {
         let Some(gui) = &self.gui else {
             // The pack's screens do not exist yet: the boot screen holds the
             // window, the wordmark and the console's lines while they load.
-            let logs = horizon_client::logging::recent_lines();
-            horizon_client::ui_theme::draw_boot(&self.boot, batch, &logs);
+            if horizon_client::nexora::enabled() && horizon_client::nexora::loading::available() {
+                horizon_client::nexora::loading::draw(batch, &self.boot, self.progress.fraction());
+            } else {
+                let logs = horizon_client::logging::recent_lines();
+                horizon_client::ui_theme::draw_boot(&self.boot, batch, &logs);
+            }
             return;
         };
         #[cfg(target_os = "android")]
@@ -2647,27 +2652,33 @@ impl Loading {
         #[cfg(not(target_os = "android"))]
         let android_boot_loading = false;
         if self.menu.pending.is_some() || android_boot_loading {
-            horizon_client::level_loading::draw_loading_overlay(
-                batch,
-                &gui.atlas,
-                if cfg!(target_os = "android")
-                    && self
-                        .renderer
-                        .as_ref()
-                        .is_some_and(|r| r.info.backend == wgpu::Backend::Gl)
-                    && matches!(self.loaded, Some(Ok(_)))
-                {
-                    "Preparing world graphics"
-                } else {
-                    self.progress.line()
-                },
-                if android_boot_loading && self.loaded.is_none() {
-                    (self.progress.fraction() * (9.0 / 5.0)).clamp(0.0, 1.0)
-                } else {
-                    self.progress.fraction()
-                },
-                self.settings.file.bool("darkMojangStudiosBackground"),
-            );
+            let fraction = if android_boot_loading && self.loaded.is_none() {
+                (self.progress.fraction() * (9.0 / 5.0)).clamp(0.0, 1.0)
+            } else {
+                self.progress.fraction()
+            };
+            if horizon_client::nexora::enabled() && horizon_client::nexora::loading::available() {
+                // Nexora's loading screen: its picture, the bar filling to 100 %.
+                horizon_client::nexora::loading::draw(batch, &gui.atlas, fraction);
+            } else {
+                horizon_client::level_loading::draw_loading_overlay(
+                    batch,
+                    &gui.atlas,
+                    if cfg!(target_os = "android")
+                        && self
+                            .renderer
+                            .as_ref()
+                            .is_some_and(|r| r.info.backend == wgpu::Backend::Gl)
+                            && matches!(self.loaded, Some(Ok(_)))
+                    {
+                        "Preparing world graphics"
+                    } else {
+                        self.progress.line()
+                    },
+                    fraction,
+                    self.settings.file.bool("darkMojangStudiosBackground"),
+                );
+            }
         } else if let Some((win, frame)) = &mut self.menu.win {
             let now = Instant::now();
             // 20 ticks a second: the startup menu runs no tick rate.

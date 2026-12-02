@@ -100,6 +100,7 @@ pub mod moved_extras;
 pub mod multiplayer;
 pub mod music;
 pub mod native_data;
+pub mod nexora;
 pub mod net;
 pub mod nether_portal;
 pub mod no_resources;
