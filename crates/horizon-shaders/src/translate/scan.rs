@@ -79,8 +79,6 @@ pub(super) struct Stage<'p> {
     pub(super) sampler_functions: HashMap<String, Vec<bool>>,
     /// The pack's structs: each member's type and name with its array suffix.
     pub(super) structs: HashMap<String, Vec<(String, String)>>,
-    /// `out struct S { .. } s;`: the qualifiers and `S`, read with the declarators after `}`.
-    struct_qualifiers: Vec<usize>,
     pub(super) outputs: BTreeSet<u32>,
     pub(super) frag_coord: bool,
     /// Tokens written differently, by index.
@@ -158,26 +156,6 @@ pub(super) const UNIFORM_STATE: [&str; 5] = [
     "gl_ModelViewProjectionMatrix",
     "gl_NormalMatrix",
     "gl_TextureMatrix",
-];
-/// The core profile's names for the matrices of [`UNIFORM_STATE`], with the type a program
-/// declares them with, and what each reads: the same as the compatibility name in every kind of
-/// program (the frame's, the shadow camera's, a full-screen pass's). `chunkOffset` is not here:
-/// our vertices are already relative to the camera, so its zero is right.
-pub(super) const CORE_MATRICES: [(&str, &str, &str); 6] = [
-    ("modelViewMatrix", "mat4", "hz_ModelViewMatrix"),
-    (
-        "modelViewMatrixInverse",
-        "mat4",
-        "hz_ModelViewMatrixInverse",
-    ),
-    ("projectionMatrix", "mat4", "hz_ProjectionMatrix"),
-    (
-        "projectionMatrixInverse",
-        "mat4",
-        "hz_ProjectionMatrixInverse",
-    ),
-    ("normalMatrix", "mat3", "hz_NormalMatrix"),
-    ("textureMatrix", "mat4", "hz_TextureMatrix[0]"),
 ];
 /// The compatibility profile's vertex inputs.
 pub(super) const VERTEX_INPUTS: [&str; 6] = [
@@ -364,7 +342,6 @@ impl<'p> Stage<'p> {
             trinary: Vec::new(),
             sampler_functions: HashMap::new(),
             structs: HashMap::new(),
-            struct_qualifiers: Vec::new(),
             outputs: BTreeSet::new(),
             frag_coord: false,
             gbuffers: false,
@@ -560,22 +537,18 @@ impl<'p> Stage<'p> {
     /// it): in a compatibility-profile stage it stays a uniform of the frame, read as zero.
     /// `textureMatrix` is `gl_TextureMatrix[0]` in the vertex stage only: our probes read the
     /// identity in Iris 1.11.7's terrain and shadow vertex stages, and zero in the terrain
-    /// fragment stage (#9080). The inverses (Pixel Perfect, Round World) only when the stage
-    /// declares them as uniforms. A full-screen pass reads its own transform for the ones it
-    /// declares as uniforms; undeclared ones stay errors there. A compute program has none.
+    /// fragment stage (#9080).
     pub(super) fn core_matrix(&self, name: &str) -> Option<&'static str> {
-        let &(_, ty, matrix) = CORE_MATRICES.iter().find(|m| m.0 == name)?;
-        let applies = match name {
-            "normalMatrix" => self.core_profile(),
-            "textureMatrix" => self.kind == ShaderStage::Vertex,
-            _ => true,
+        let (matrix, ty) = match name {
+            "projectionMatrix" => ("hz_ProjectionMatrix", "mat4"),
+            "modelViewMatrix" => ("hz_ModelViewMatrix", "mat4"),
+            "normalMatrix" if self.core_profile() => ("hz_NormalMatrix", "mat3"),
+            "textureMatrix" if self.kind == ShaderStage::Vertex => ("hz_TextureMatrix[0]", "mat4"),
+            _ => return None,
         };
-        let declared = self.uniforms.iter().any(|(n, t, _)| n == name && t == ty);
-        let inverse = name.ends_with("Inverse");
-        if !applies
-            || self.kind == ShaderStage::Compute
-            || (!self.gbuffers && !declared)
-            || (!declared && (inverse || self.globals.contains(name)))
+        if !self.gbuffers
+            || (self.globals.contains(name)
+                && !self.uniforms.iter().any(|(n, t, _)| n == name && t == ty))
         {
             return None;
         }
@@ -618,26 +591,9 @@ impl<'p> Stage<'p> {
 
     /// A statement at global scope, tokens `from..to` (without its `;`, or before a `{`).
     pub(super) fn global(&mut self, from: usize, to: usize, body: bool) {
-        let mut words: Vec<usize> = (from..to)
+        let words: Vec<usize> = (from..to)
             .filter(|&i| significant(self.tokens[i]))
             .collect();
-        // A struct defined in an interface declaration (GLSL 4.60, 4.1.8): `flat out struct S
-        // { .. } s;` declares `s` as `flat out S s;` would, after the definition.
-        let pending = std::mem::take(&mut self.struct_qualifiers);
-        if body {
-            if let Some(s) = words.iter().position(|&i| self.tokens[i] == "struct")
-                && let Some(&name) = words.get(s + 1)
-                && words[..s]
-                    .iter()
-                    .any(|&i| matches!(self.tokens[i], "in" | "out" | "varying"))
-            {
-                self.struct_qualifiers = words[..s].to_vec();
-                self.struct_qualifiers.push(name);
-                return;
-            }
-        } else {
-            words.splice(0..0, pending);
-        }
         // A prototype: a `(` before any `=`, and no storage qualifier.
         let paren = words
             .iter()
@@ -1181,50 +1137,5 @@ impl<'p> Stage<'p> {
             self.sampler_functions
                 .insert(self.tokens[name].to_owned(), params);
         }
-    }
-}
-
-/// The largest literal `N` of `x.a < N) discard` (`<=`, `{ discard`) in `tokens`.
-pub(super) fn alpha_cut(tokens: &[&str]) -> Option<f32> {
-    let t: Vec<&str> = tokens
-        .iter()
-        .copied()
-        .filter(|t| !t.trim().is_empty())
-        .collect();
-    let cut = |end: usize| {
-        let before = &t[..end];
-        let before = before.strip_suffix(&["{"]).unwrap_or(before);
-        let (number, before) = before.strip_suffix(&[")"])?.split_last()?;
-        let before = before.strip_suffix(&["="]).unwrap_or(before);
-        let before = before.strip_suffix(&["<"])?;
-        let alpha = before.ends_with(&[".", "a"]) || before.ends_with(&[".", "w"]);
-        alpha.then(|| number.trim_end_matches(['f', 'F']).parse::<f32>().ok())?
-    };
-    (0..t.len())
-        .filter(|&i| t[i] == "discard")
-        .filter_map(cut)
-        .reduce(f32::max)
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::translate::Target;
-    use crate::translate::tests::program;
-
-    #[test]
-    fn a_struct_defined_in_a_varyings_declaration_is_a_varying() {
-        // GLSL 4.60, 4.1.8: the qualifiers before `struct` apply to the declarators after `}`.
-        let vsh = "#version 120\nflat varying struct P { vec2 a; vec2 b; } p, q;\nvoid main() {\n    \
-                   gl_Position = ftransform();\n    p.a = vec2(1.0);\n    q.b = vec2(2.0);\n}\n";
-        let fsh = "#version 120\nflat varying struct P { vec2 a; vec2 b; } p, q;\n\
-                   void main() { gl_FragData[0] = vec4(p.a, q.b); }\n";
-        let p = program(
-            &[("composite.vsh", vsh), ("composite.fsh", fsh)],
-            Target::Buffers,
-        )
-        .unwrap_or_else(|e| panic!("{e:?}"));
-        // `p` and `q`, each packed into one slot.
-        let inputs = p.fragment.entry_points[0].function.arguments.len();
-        assert_eq!(inputs, 2, "{inputs} inputs");
     }
 }

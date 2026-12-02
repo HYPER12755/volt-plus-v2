@@ -616,26 +616,29 @@ mod tests {
     }
 
     #[test]
-    fn programs_see_the_renderers_vendor_and_mipmap_levels() {
-        let fsh = "#version 330\nout vec4 c;\n\
-                   #if defined MC_GL_VENDOR_OTHER && defined MC_GL_RENDERER_OTHER && MC_MIPMAP_LEVEL == 2\n\
-                   const float v = 1.0;\n#endif\n\
-                   #if defined MC_GL_VENDOR_NVIDIA || defined MC_GL_RENDERER_GEFORCE\nconst float v = 2.0;\n#endif\n\
-                   void main() { c = vec4(v); }\n";
+    fn iris_features_are_defined_or_noted() {
+        let properties = crate::Properties::parse(
+            "iris.features.optional = COMPUTE_SHADERS SEPARATE_HARDWARE_SAMPLERS NOT_A_FEATURE\n\
+             iris.features.required = ENTITY_TRANSLUCENT SEPARATE_HARDWARE_SAMPLERS NOT_A_FEATURE\n",
+            &Macros::standard(),
+        );
         let mut m = Macros::standard();
-        m.define_renderer(2);
-        translates(fsh, &m).unwrap();
-    }
-
-    /// Packs take their normal- and specular-map branches, as they do with the maps on: a
-    /// declaration made only there is seen.
-    #[test]
-    fn programs_take_the_normal_and_specular_map_branches() {
-        let fsh = "#version 330\nout vec4 c;\n\
-                   #ifdef MC_NORMAL_MAP\nconst float bump = 1.0;\n#endif\n\
-                   #ifdef MC_SPECULAR_MAP\nconst float shine = 2.0;\n#endif\n\
-                   void main() { c = vec4(bump, shine, 0.0, 1.0); }\n";
-        translates(fsh, &Macros::standard()).unwrap();
+        let notes = m.define_features(&properties);
+        assert!(m.is_defined("IRIS_FEATURE_COMPUTE_SHADERS"));
+        assert!(m.is_defined("IRIS_FEATURE_SEPARATE_HARDWARE_SAMPLERS"));
+        assert!(!m.is_defined("IRIS_FEATURE_NOT_A_FEATURE"));
+        assert_eq!(
+            notes,
+            ["the pack requires `NOT_A_FEATURE`, which is not supported yet"]
+        );
+        // HIGHER_SHADOWCOLOR: Iris 1.11.7 defines it for `iris.features.optional` (probe p7951c).
+        let mut m = Macros::default();
+        let notes = m.define_features(&crate::Properties::parse(
+            "iris.features.optional = HIGHER_SHADOWCOLOR\n\
+             iris.features.required = HIGHER_SHADOWCOLOR\n",
+            &Macros::default(),
+        ));
+        assert!(m.is_defined("IRIS_FEATURE_HIGHER_SHADOWCOLOR") && notes.is_empty());
     }
 
     /// Iris 1.11.7, with probe packs of our own (#8996): a feature name matches in any case, and
