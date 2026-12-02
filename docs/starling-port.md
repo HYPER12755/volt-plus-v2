@@ -43,6 +43,54 @@ That last one is the difference between "the menu works and the world kills the 
 and "the world comes up": the pack was never rejected, it was run at twice the video
 memory it needed.
 
+## What is ported so far
+
+| commit | what | verified |
+|---|---|---|
+| `b2076e27e` | the pack safeguards and the free-then-allocate `PackPost::resize` | green debug build |
+| `f4d34f6b` | `third_party/naga`: all 13 files both sides touched, including the GLSL image/atomic and `inout` overload work | green debug build |
+| `5a1e0a5c`* | `horizon-shaders`: preprocess, macros, scan, rewrite, condition | see below |
+
+\* this commit's build is the one to check; the other two ran green.
+
+The naga merge was one conflict: Starling now requires an identity conversion for
+`inout` parameters and returns the conversion from the branch, where this fork assigned
+it. The resolution keeps the fork's std140/std430 array tolerance inside Starling's
+shape. The `horizon-shaders` merge was 18 conflicts, all adjacency: the two trees added
+different helpers in the same seams. The rule applied there is *union, except where the
+two deliberately disagree*, and there is exactly one of those:
+
+**`IS_IRIS` / `IRIS_VERSION` / `IRIS_HAS_TRANSLUCENCY_SORTING` / `IRIS_FEATURE_*`.** This
+fork defines them so packs take their Iris branches; Starling's spec OQ-2 says a loader
+must not claim another loader's identity and removed them, along with the macros they
+imply. Volt Plus keeps claiming them — that is the compatibility choice, and Starling's
+tests that assert their absence were dropped with it.
+
+## What is left, in the order it has to happen
+
+The remaining 155 files are not mechanical. Ranked by conflict blocks:
+
+```
+ 54  gfx/pack_post.rs                     the hub; 42 new files in gfx/pack_post/
+ 18  shader-api/stages.rs
+ 17  shader-api/manifest.rs
+ 17  translate/mod.rs                    the hub of the shader side
+  9  macros.rs                           DONE (merged, our features kept)
+  8  shader-api/inputs.rs
+  7  gfx/pack_uniforms.rs
+  5  translate/rewrite.rs                DONE
+  4  gfx/pack_sky.rs, shader-api/tests/reference.rs
+  3  gfx/pack_atlas.rs
+  2  translate/scan.rs (DONE), gfx/pack_entities.rs
+  1  shader-api/{lib,check,package,reference}.rs, horizon-shaders/{lib,preprocess,
+     condition}.rs, naga/front/glsl/functions.rs
+```
+
+`translate/mod.rs` cannot go before `gfx/pack_post.rs`: its Starling side passes
+`Parts` (solid and cutout terrain in one draw), `prepass_uv` and `water_patches` into
+`GbuffersInputs`, which the renderer fills. Porting the translator first would leave
+fields nothing sets. That is why the next commit is the hub.
+
 ## The measured divergence (361 files, engine only)
 
 ```
