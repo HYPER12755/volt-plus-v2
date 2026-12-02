@@ -450,7 +450,6 @@ mod tests {
     }
 
     #[test]
->>>>>>> /tmp/tmpsjg89in5
     fn bad_conditions_say_why() {
         assert!(eval("1 / 0").is_err());
         assert!(eval("SHADOW_RES == 0.5 0").is_err());
