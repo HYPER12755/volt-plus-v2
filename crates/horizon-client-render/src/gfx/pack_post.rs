@@ -3785,7 +3785,14 @@ impl PackPost {
         // be using them, so wait for it; a resize is rare.
         if self.targets.take().is_some() {
             self.forget_groups();
-            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            // Give the GPU a moment to let go of the old views rather than waiting on it for as
+            // long as it takes: this runs on the render thread, and a wait that never returns is
+            // a frozen picture, not a slower frame. Anything still in flight is kept alive by
+            // wgpu regardless, so a timeout only delays the free, it does not corrupt the frame.
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_millis(250)),
+            });
         }
         let sizes: [[u32; 2]; BUFFERS] =
             std::array::from_fn(|i| self.sizes[i].map_or(size, |s| s.resolve(size)));
