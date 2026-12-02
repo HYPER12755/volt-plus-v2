@@ -8593,7 +8593,7 @@ impl Launcher {
                 let game_anim_off = c.disable_game_animations || touch_cfg.disable_game_animations;
                 let gesture_on = c.gesture_controls || touch_cfg.gesture_controls;
 
-                let rows: [(&str, &str, SettingControl<'_>); 14] = [
+                let rows: [(&str, &str, SettingControl<'_>); 15] = [
                     (
                         "Launcher UI scale (Phone DPI)",
                         "Adapts launcher cards, text and buttons to your screen DPI",
