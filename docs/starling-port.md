@@ -87,6 +87,12 @@ The remaining 155 files are not mechanical. Ranked by conflict blocks:
      condition}.rs, naga/front/glsl/functions.rs
 ```
 
+Two more of these are gates rather than work. `shader-api/check.rs` and
+`reference.rs` merged mostly clean, but everything they gained walks `[entity]` and
+`[ray_tracing]` — API-0.3 sections that live in `stages.rs` and `manifest.rs`. Till
+those two are in, the checker has names nothing defines, so it went back out; the pack
+size accounting from the same merge stayed.
+
 `translate/mod.rs` cannot go before `gfx/pack_post.rs`: its Starling side passes
 `Parts` (solid and cutout terrain in one draw), `prepass_uv` and `water_patches` into
 `GbuffersInputs`, which the renderer fills. Porting the translator first would leave
