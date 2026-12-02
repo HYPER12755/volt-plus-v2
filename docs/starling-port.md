@@ -49,9 +49,10 @@ memory it needed.
 |---|---|---|
 | `b2076e27e` | the pack safeguards and the free-then-allocate `PackPost::resize` | green debug build |
 | `f4d34f6b` | `third_party/naga`: all 13 files both sides touched, including the GLSL image/atomic and `inout` overload work | green debug build |
-| `5a1e0a5c`* | `horizon-shaders`: preprocess, macros, scan, rewrite, condition | see below |
+| `a0a5e3626` | `horizon-shaders`: preprocess, macros, scan, rewrite, condition | see below |
 
-\* this commit's build is the one to check; the other two ran green.
+The two earlier commits ran green debug builds; this one is being verified now (run
+`46937185903`).
 
 The naga merge was one conflict: Starling now requires an identity conversion for
 `inout` parameters and returns the conversion from the branch, where this fork assigned
