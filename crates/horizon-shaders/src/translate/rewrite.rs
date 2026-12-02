@@ -91,10 +91,14 @@ impl Stage<'_> {
             p.push_str(&trinary(name));
         }
         if self.gbuffers {
-            // Set by our `main` from the frame's matrices (gbuffers.rs).
+            // Set by our `main` from the frame's matrices (gbuffers.rs). The texture matrices
+            // never change (the lightmap's scales its 0..240 coordinates): constants, not stored
+            // again by every vertex and fragment.
             p.push_str(
                 "mat4 hz_ModelViewMatrix; mat4 hz_ProjectionMatrix; mat4 hz_ModelViewProjectionMatrix;\n\
-                 mat4 hz_ModelViewMatrixInverse; mat4 hz_ProjectionMatrixInverse; mat3 hz_NormalMatrix; mat4 hz_TextureMatrix[8];\n",
+                 mat4 hz_ModelViewMatrixInverse; mat4 hz_ProjectionMatrixInverse; mat3 hz_NormalMatrix;\n\
+                 const mat4 hz_light = mat4(vec4(1.0 / 256.0, 0.0, 0.0, 0.0), vec4(0.0, 1.0 / 256.0, 0.0, 0.0), vec4(0.0, 0.0, 1.0, 0.0), vec4(1.0 / 32.0, 1.0 / 32.0, 0.0, 1.0));\n\
+                 const mat4 hz_TextureMatrix[8] = mat4[8](mat4(1.0), hz_light, hz_light, mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0));\n",
             );
         } else {
             p.push_str(
@@ -120,7 +124,13 @@ impl Stage<'_> {
             for (_, decl) in &self.frag_outs {
                 writeln!(p, "{decl}").unwrap();
             }
-            p.push_str("vec4 hz_FragCoord;\n");
+            p.push_str(
+                "vec4 hz_FragCoord;\n\
+                 float hz_finite(float x) { return isnan(x) || isinf(x) ? 0.0 : x; }\n\
+                 vec2 hz_finite(vec2 v) { return vec2(hz_finite(v.x), hz_finite(v.y)); }\n\
+                 vec3 hz_finite(vec3 v) { return vec3(hz_finite(v.x), hz_finite(v.y), hz_finite(v.z)); }\n\
+                 vec4 hz_finite(vec4 v) { return vec4(hz_finite(v.x), hz_finite(v.y), hz_finite(v.z), hz_finite(v.w)); }\n",
+            );
         }
         p
     }
@@ -473,10 +483,11 @@ impl Stage<'_> {
             }
             // `float specular`: a variable of the same name as a sampler or a sampler parameter,
             // from the end of its initializer to the function's end; `.specular` a member.
+            let core_matrix = self.core_matrix(t);
             if sampler_ty.contains_key(t)
                 || params.contains_key(t)
                 || uniforms.get(t).is_some_and(|ty| ty == "bool")
-                || self.core_matrix(t).is_some()
+                || core_matrix.is_some()
                 || ((depth > 0 || !calls.is_empty()) && self.runtime_array_lengths.contains_key(t))
             {
                 let before = prev(i).map(|j| self.tokens[j]);
@@ -642,6 +653,10 @@ impl Stage<'_> {
                 out.push_str(helper);
                 continue;
             }
+            if let Some(matrix) = core_matrix {
+                out.push_str(matrix);
+                continue;
+            }
             let replaced: Option<String> = match t {
                 "main" if depth == 0 && called => Some("hz_main".into()),
                 // GLSL's `modf`, which naga's frontend lacks.
@@ -704,8 +719,10 @@ impl Stage<'_> {
                 "gl_FogFragCoord" => Some("hz_FogFragCoord".into()),
                 "gl_Fog" => Some("hz_Fog".into()),
                 // Before the compatibility inputs, of which `gl_Vertex` is a prefix.
-                "gl_VertexID" => Some("gl_VertexIndex".into()),
-                "gl_InstanceID" => Some("gl_InstanceIndex".into()),
+                // GLSL IDs are signed, while naga's index inputs are unsigned. Convert the
+                // builtin itself so arithmetic and overload resolution keep GLSL's type.
+                "gl_VertexID" => Some("int(gl_VertexIndex)".into()),
+                "gl_InstanceID" => Some("int(gl_InstanceIndex)".into()),
                 "gl_VertexIndex" | "gl_InstanceIndex" => None,
                 _ if UNIFORM_STATE.iter().any(|b| t.starts_with(b)) => {
                     Some(format!("hz_{}", &t[3..]))
