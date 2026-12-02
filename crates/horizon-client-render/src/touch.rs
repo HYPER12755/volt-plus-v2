@@ -2428,6 +2428,10 @@ mod tests {
             assert!(!item_uses_on_tap(&id));
             assert!(projectile_crosshair(&id));
         }
+        for id in ["minecraft:spear", "minecraft:wooden_spear"] {
+            assert!(!item_uses_on_tap(id));
+            assert!(!projectile_crosshair(id));
+        }
         let mut t = TouchControls::default();
         t.settings.mode = Mode::Tap;
         assert!(!projectile_crosshair("minecraft:firework_rocket"));
