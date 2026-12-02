@@ -4,10 +4,8 @@
 //!
 //! Each stage is built as the renderer builds it, parsed and validated by
 //! naga, checked against its signature and the API's rules (no bindings, no
-//! entry points, no `horizon_` names; in 0.2 none of the structs Horizon hands it
-//! constructed), then translated to SPIR-V, Metal and HLSL with its options at their
-//! defaults, minimums and maximums.
-use crate::inputs::{DISPLACEMENT_INPUT, Frame};
+//! entry points, no `horizon_` names), then translated to SPIR-V, Metal and
+//! HLSL with its options at their defaults, minimums and maximums.
 use crate::manifest::{OptionKind, PackOption};
 use crate::package::Pack;
 use crate::stages::{Composed, StageKind, compose};
@@ -155,8 +153,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
 }
 
 /// Checks every stage of `pack`, and that each option is an `override` of
-/// its type in some stage, or one `[shadow]` sizes its map by. Returns every problem
-/// found, not just the first.
+/// its type in some stage. Returns every problem found, not just the first.
 pub fn check(pack: &Pack) -> Result<Report, Vec<Problem>> {
     check_with_options(pack, true)
 }
@@ -176,9 +173,7 @@ fn check_with_options(pack: &Pack, translate_backends: bool) -> Result<Report, V
         .chain(m.vertex.iter().map(|s| (StageKind::Vertex, s)))
         .chain(m.material.iter().map(|s| (StageKind::Material, s)))
         .chain(m.weather.iter().map(|s| (StageKind::Weather, s)))
-        .chain(m.post.iter().map(|s| (StageKind::Post, s)))
-        .chain(m.tonemap.iter().map(|s| (StageKind::Tonemap, s)))
-        .chain(m.entity.iter().map(|s| (StageKind::Entity, s)));
+        .chain(m.post.iter().map(|s| (StageKind::Post, s)));
     let (mut checked, mut problems) = (Vec::new(), Vec::new());
     for (kind, stage) in stages {
         match check_stage_with_options(pack, kind, &stage.file, translate_backends) {
@@ -189,20 +184,25 @@ fn check_with_options(pack: &Pack, translate_backends: bool) -> Result<Report, V
             Err(p) => problems.extend(p),
         }
     }
-    // The options the shadow map's size follows need no `override`: the frame has the size.
-    let sizes: Vec<&String> = m
-        .shadow
-        .iter()
-        .flat_map(|s| s.resolution_option.iter().chain(&s.distance_option))
-        .collect();
     if problems.is_empty() {
-        for option in m.options.iter().filter(|o| !sizes.contains(&&o.id)) {
+        for option in &m.options {
             let used = checked.iter().any(|c| {
                 c.module
                     .overrides
                     .iter()
                     .any(|(_, o)| o.name.as_deref() == Some(&option.id))
-            });
+            }) || m.reflection.as_ref().and_then(|r| r.option.as_deref())
+                == Some(option.id.as_str())
+                || m.shadow.as_ref().is_some_and(|s| {
+                    s.option.as_deref() == Some(option.id.as_str())
+                        || s.resolution_option.as_deref() == Some(option.id.as_str())
+                        || s.distance_option.as_deref() == Some(option.id.as_str())
+                })
+                || m.displacement.as_ref().is_some_and(|d| {
+                    d.option.as_deref() == Some(option.id.as_str())
+                        || d.cells_option.as_deref() == Some(option.id.as_str())
+                        || d.steps_option.as_deref() == Some(option.id.as_str())
+                });
             if !used {
                 problems.push(problem(
                     crate::MANIFEST,
@@ -261,34 +261,14 @@ fn check_stage_with_options(
     let module = parse(&own)?;
     own.text.truncate(entries.1.start);
     let mut problems = signature(&module, kind, file);
-    if kind == StageKind::Material && pack.manifest.displacement.is_some() {
-        problems.extend(function_signature(
-            &module,
-            "displacement",
-            &["DisplacementInput"],
-            "f32",
-            crate::stages::DISPLACEMENT_SIGNATURE,
-            file,
-        ));
-    }
     problems.extend(api_rules(&module, kind, &own));
-    // 0.1's structs won't grow: it is retired when 0.2 is on by default.
-    if pack.manifest.api == crate::Api::V0_2 {
-        problems.extend(constructions(&module, &own));
-    }
     problems.extend(options(&module, &pack.manifest.options, file));
     if !problems.is_empty() {
         return Err(problems);
     }
     let composed = compose(pack, kind, file);
     let module = parse(&composed)?;
-    // Ray queries validate only with the capability; packs without `[ray_tracing]`
-    // have no ray-query IR, so the default stays strict for them.
-    let mut capabilities = Capabilities::default();
-    if pack.manifest.ray_tracing.is_some() {
-        capabilities |= Capabilities::RAY_QUERY;
-    }
-    let info = Validator::new(ValidationFlags::all(), capabilities)
+    let info = Validator::new(ValidationFlags::all(), Capabilities::default())
         .validate(&module)
         .map_err(|e| {
             let at = e.spans().next().and_then(|(span, _)| span.to_range());
@@ -315,14 +295,7 @@ fn check_stage_with_options(
         ));
     }
     if translate_backends {
-        problems.extend(translate(
-            &module,
-            &info,
-            &pack.manifest.options,
-            file,
-            // Starling's manifests can declare ray tracing; this one has no such field yet.
-            false,
-        ));
+        problems.extend(translate(&module, &info, &pack.manifest.options, file));
     }
     if !problems.is_empty() {
         return Err(problems);
@@ -419,41 +392,6 @@ fn signature(module: &naga::Module, kind: StageKind, file: &str) -> Vec<Problem>
     )]
 }
 
-/// The module defines `fn <name>(<args>) -> <output>`, written out as `expected`.
-fn function_signature(
-    module: &naga::Module,
-    name: &str,
-    args_expected: &[&str],
-    output: &str,
-    expected: &str,
-    file: &str,
-) -> Vec<Problem> {
-    let found = module
-        .functions
-        .iter()
-        .find(|(_, f)| f.name.as_deref() == Some(name));
-    let Some((_, f)) = found else {
-        return vec![problem(file, format!("defines no `{expected}`"))];
-    };
-    let args: Vec<String> = f
-        .arguments
-        .iter()
-        .map(|a| type_name(module, a.ty))
-        .collect();
-    let result = f.result.as_ref().map(|r| type_name(module, r.ty));
-    if args == args_expected && result.as_deref() == Some(output) {
-        return Vec::new();
-    }
-    vec![problem(
-        file,
-        format!(
-            "`fn {name}({}) -> {}` should be `{expected}`",
-            args.join(", "),
-            result.as_deref().unwrap_or("()"),
-        ),
-    )]
-}
-
 /// The names of everything a module defines at its top level.
 fn names(module: &naga::Module) -> HashSet<String> {
     let types = module.types.iter().filter_map(|(_, t)| t.name.clone());
@@ -515,50 +453,6 @@ fn api_rules(module: &naga::Module, kind: StageKind, own: &Composed) -> Vec<Prob
             file,
             format!("`{name}`: names starting with horizon_ are Horizon's"),
         ));
-    }
-    problems
-}
-
-/// 0.2: the pack's files construct none of the structs Horizon hands a stage (`Frame`, the
-/// stage inputs and the post helpers' `SurfaceData`). They may gain fields, which would break a
-/// positional `PostInput(...)`; reading them and passing them along stay as they are. `Surface`,
-/// which `material` returns, is built.
-fn constructions(module: &naga::Module, own: &Composed) -> Vec<Problem> {
-    let provided: Vec<&str> = StageKind::ALL
-        .iter()
-        .map(|k| k.input().name)
-        .chain([Frame::WGSL.name, DISPLACEMENT_INPUT.name, "SurfaceData"])
-        .collect();
-    let arenas = module
-        .functions
-        .iter()
-        .map(|(_, f)| &f.expressions)
-        .chain([&module.global_expressions]);
-    let in_pack = |at: Option<usize>| {
-        at.is_some_and(|at| own.parts[1..].iter().any(|(_, r)| r.contains(&at)))
-    };
-    let mut problems = Vec::new();
-    for arena in arenas {
-        for (handle, e) in arena.iter() {
-            let naga::Expression::Compose { ty, .. } = *e else {
-                continue;
-            };
-            let Some(name) = module.types[ty].name.as_deref() else {
-                continue;
-            };
-            let at = arena.get_span(handle).to_range().map(|r| r.start);
-            // Built in the pack's files (the prelude's helpers aren't the pack's), as a struct the
-            // prelude declares (a pack's own struct of the same name is its own).
-            let horizon_s = (module.types.get_span(ty).to_range())
-                .is_some_and(|r| own.parts[0].1.contains(&r.start));
-            if provided.contains(&name) && horizon_s && in_pack(at) {
-                problems.push(located(
-                    own,
-                    at,
-                    format!("constructs `{name}`: it is Horizon's and may gain fields; read it, don't construct it"),
-                ));
-            }
-        }
     }
     problems
 }
@@ -658,7 +552,6 @@ fn translate(
     info: &ModuleInfo,
     options: &[PackOption],
     file: &str,
-    ray_tracing: bool,
 ) -> Vec<Problem> {
     let present: HashSet<&str> = module
         .overrides
@@ -707,9 +600,7 @@ fn translate(
                 &m,
                 &i,
                 &naga::back::msl::Options {
-                    // Ray queries need MSL 2.4; everything else stays at the
-                    // oldest Metal the renderer supports.
-                    lang_version: if ray_tracing { (2, 4) } else { (2, 2) },
+                    lang_version: (2, 2),
                     ..Default::default()
                 },
                 &naga::back::msl::PipelineOptions {
