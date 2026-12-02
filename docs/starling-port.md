@@ -69,6 +69,26 @@ must not claim another loader's identity and removed them, along with the macros
 imply. Volt Plus keeps claiming them — that is the compatibility choice, and Starling's
 tests that assert their absence were dropped with it.
 
+## Setback: the first ported build went black
+
+The debug APK carrying `f4d34f6` + `a0a5e3626` (naga and the shader slice) goes black the
+moment a pack loads and drops back to the home screen. Both commits are reverted in
+`bed1430`-descended history — they stay in the log, nothing is lost — and the port is
+re-landed one half at a time from here:
+
+1. **naga alone.** The front end changes what the pack compiler produces; it is the half
+   that can turn a working pack into a driver fault.
+2. **the shader slice alone.** Its only behavioural change to generated GLSL is
+   `core_matrix` resolving through `CORE_MATRICES` (the inverse matrices); everything
+   else in it is comments, tests, and code that the earlier `continue` already shadows.
+
+One install per step, and the build that ships to the phone is always the one that was
+green in CI *and* played on the phone before the next step went in.
+
+While this was found, the resize's wait on the GPU became bounded (`PollType::Wait`
+with a 250 ms timeout instead of `wait_indefinitely`): it runs on the render thread, and
+a fence that never signals there is a frozen picture rather than a slow frame.
+
 ## What is left, in the order it has to happen
 
 The remaining 155 files are not mechanical. Ranked by conflict blocks:
