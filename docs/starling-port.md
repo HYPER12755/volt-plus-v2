@@ -49,10 +49,10 @@ memory it needed.
 |---|---|---|
 | `b2076e27e` | the pack safeguards and the free-then-allocate `PackPost::resize` | green debug build |
 | `f4d34f6b` | `third_party/naga`: all 13 files both sides touched, including the GLSL image/atomic and `inout` overload work | green debug build |
-| `a0a5e3626` | `horizon-shaders`: preprocess, macros, scan, rewrite, condition | see below |
+| `a0a5e3626` | `horizon-shaders`: preprocess, macros, scan, rewrite, condition | green debug build (`46938600816`) |
 
-The two earlier commits ran green debug builds; this one is being verified now (run
-`46937185903`).
+All three ran green debug builds, and the newest one's artifacts are the installable
+APK: `volt-plus-debug-30-{arm64-v8a,armeabi-v7a,universal}` on run `46938600816`.
 
 The naga merge was one conflict: Starling now requires an identity conversion for
 `inout` parameters and returns the conversion from the branch, where this fork assigned
