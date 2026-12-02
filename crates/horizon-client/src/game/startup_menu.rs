@@ -2665,6 +2665,39 @@ impl Loading {
             && self.menu.controls.editor.is_none();
         #[cfg(not(target_os = "android"))]
         let android_boot_loading = false;
+        // The GLES startup menu can remain active until a world is opened.
+        // Keep the existing video player (and audio clock) across every
+        // title-owned menu, including Options, rather than recreating it.
+        #[cfg(target_os = "android")]
+        let show_title = {
+            let title = self.menu.title.as_ref();
+            let main = !self.menu.options_open && self.menu.win.is_none() && title.is_some_and(|t| t.is_main());
+            let has_video = self.menu.pending.is_none() && !android_boot_loading
+                && title.is_some_and(|t| t.nexora)
+                && (self.menu.nexora.is_some() || main);
+            if has_video {
+                batch.nexora_menu_background = true;
+                let name = self.options.as_ref().map_or_else(|| "Player".to_owned(), |o| o.player_name());
+                let state = self.menu.nexora.get_or_insert_with(horizon_client::nexora::title::State::new);
+                state.draw(batch, &gui.atlas, self.menu.cursor, &name, main);
+                let requests = state.requests().to_vec();
+                state.clear_requests();
+                horizon_client::nexora::title::apply(&requests, self.menu.audio.as_mut(), &mut state.voices);
+                matches!(state.phase, horizon_client::nexora::title::Phase::Title)
+            } else {
+                // A world launch is a different screen, not another title menu.
+                if self.menu.pending.is_some() {
+                    if let Some(mut state) = self.menu.nexora.take() {
+                        state.leave();
+                        let requests = state.requests().to_vec();
+                        horizon_client::nexora::title::apply(&requests, self.menu.audio.as_mut(), &mut state.voices);
+                    }
+                }
+                true
+            }
+        };
+        #[cfg(not(target_os = "android"))]
+        let show_title = true;
         if self.menu.pending.is_some() || android_boot_loading {
             let fraction = if android_boot_loading && self.loaded.is_none() {
                 (self.progress.fraction() * (9.0 / 5.0)).clamp(0.0, 1.0)
@@ -2708,25 +2741,6 @@ impl Loading {
                 .options
                 .draw(&self.settings, batch, &gui.atlas, self.menu.cursor);
         } else if let Some(title) = &mut self.menu.title {
-            #[cfg(target_os = "android")]
-            let show_title = if title.nexora && title.is_main() {
-                let name = self.options.as_ref().map_or_else(|| "Player".to_owned(), |o| o.player_name());
-                let state = self.menu.nexora.get_or_insert_with(horizon_client::nexora::title::State::new);
-                state.draw(batch, &gui.atlas, self.menu.cursor, &name);
-                let requests = state.requests().to_vec();
-                state.clear_requests();
-                horizon_client::nexora::title::apply(&requests, self.menu.audio.as_mut(), &mut state.voices);
-                matches!(state.phase, horizon_client::nexora::title::Phase::Title)
-            } else {
-                if let Some(mut state) = self.menu.nexora.take() {
-                    state.leave();
-                    let requests = state.requests().to_vec();
-                    horizon_client::nexora::title::apply(&requests, self.menu.audio.as_mut(), &mut state.voices);
-                }
-                true
-            };
-            #[cfg(not(target_os = "android"))]
-            let show_title = true;
             if !show_title { return; }
             title.poll_backup();
             if std::mem::take(&mut title.onboarding_finished) {

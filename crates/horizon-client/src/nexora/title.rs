@@ -185,7 +185,7 @@ impl State {
 
     /// Draws what sits behind the title's buttons: the phase's clip, or the
     /// character at the right in the title. The buttons are the title's own.
-    pub fn draw(&mut self, batch: &mut HudBatch, atlas: &HudAtlas, cursor: (f32, f32), player: &str) {
+    pub fn draw(&mut self, batch: &mut HudBatch, atlas: &HudAtlas, cursor: (f32, f32), player: &str, show_avatar: bool) {
         let (w, h) = (batch.width, batch.height);
         match self.phase {
             Phase::Finish { from } => {
@@ -229,7 +229,9 @@ impl State {
                     }
                     None => batch.fill(atlas, 0.0, 0.0, w, h, rgba(0, 0, 0, 255)),
                 }
-                self.draw_character(atlas, batch, cursor, w, h, player);
+                if show_avatar {
+                    self.draw_character(atlas, batch, cursor, w, h, player);
+                }
             }
         }
     }

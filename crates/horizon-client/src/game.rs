@@ -8128,6 +8128,21 @@ impl Game<'_> {
         if self.screen != Screen::Options && self.ui.options.calibration_fullscreen.is_some() {
             self.show_calibration(h);
         }
+        // Draw the same continuous Nexora video behind all title-owned
+        // screens, before Options/Mods return early. Never cover a live world.
+        let nexora_menu = self.title.as_ref().is_some_and(|t| t.nexora)
+            && horizon_client::nexora::clips().is_some();
+        let nexora_main = nexora_menu && self.screen == Screen::Playing
+            && self.title.as_ref().is_some_and(|t| t.is_main());
+        if nexora_menu {
+            batch.nexora_menu_background = true;
+            let name = self.options.player_name();
+            let state = self.nexora.get_or_insert_with(horizon_client::nexora::title::State::new);
+            state.draw(&mut batch, &self.gui.atlas, self.cursor, &name, nexora_main);
+            let requests = state.requests().to_vec();
+            state.clear_requests();
+            horizon_client::nexora::title::apply(&requests, Some(&mut self.audio), &mut state.voices);
+        }
         if self.screen == Screen::Win {
             self.draw_win_screen(&mut batch);
             // The early return skips the match below: the hook still sees the
@@ -8173,26 +8188,10 @@ impl Game<'_> {
             }
         }
         if self.title.is_some() {
-            // Nexora's clips go behind its title: the reveal, then the looping
-            // backdrop with the logo at its top. The loading picture held at
-            // 100 % comes first, after the loading screen.
-            let nexora_main = self
-                .title
-                .as_ref()
-                .is_some_and(|t| t.nexora && t.is_main())
-                && horizon_client::nexora::clips().is_some();
-            if nexora_main {
-                let name = self.options.player_name();
-                let state = self.nexora.get_or_insert_with(horizon_client::nexora::title::State::new);
-                state.draw(&mut batch, &self.gui.atlas, self.cursor, &name);
-                let requests = state.requests().to_vec();
-                state.clear_requests();
-                horizon_client::nexora::title::apply(&requests, Some(&mut self.audio), &mut state.voices);
-            }
             // TitleScreen.extractRenderState, then ToastManager over it: vanilla
             // draws the toast manager on every screen, so a pack download or a
             // resource-reload failure still shows on the title (#4428).
-            let show_title = !nexora_main || self.nexora.as_ref().is_some_and(|state| matches!(state.phase, horizon_client::nexora::title::Phase::Title));
+            let show_title = !nexora_menu || self.nexora.as_ref().is_some_and(|state| matches!(state.phase, horizon_client::nexora::title::Phase::Title));
             if let Some(title) = &self.title && show_title {
                 title.draw_with_items(
                     &self.gui.atlas,
@@ -15562,7 +15561,7 @@ impl Game<'_> {
             && self
                 .title
                 .as_ref()
-                .is_some_and(|t| t.nexora && t.is_main());
+                .is_some_and(|t| t.nexora);
         let (yaw, pitch) = if title {
             // PanoramaRenderer: the title cube spins at 0.1 degrees per tick, pitched 10 degrees.
             (
