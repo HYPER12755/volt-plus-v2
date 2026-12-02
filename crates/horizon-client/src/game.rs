@@ -680,6 +680,8 @@ impl Options {
                 }
                 // Horizon's own commands (/pregen), off by default as on vanilla.
                 "--pregen" => horizon_client::command::vanilla::set_horizon_commands(true),
+                // The launcher's "Launch with Nexora" switch: on, the game is Nexora's.
+                "--nexora" => horizon_client::nexora::set_enabled(true),
                 _ => {
                     let value = args
                         .next()
@@ -2433,6 +2435,10 @@ struct Game<'a> {
     /// Duration of the last frame in ticks (GUI easing).
     frame_ticks: f32,
     title: Option<Title>,
+    /// Nexora's title screen state (the clips and their sound) and its Customize
+    /// panel; `Some` only while the launcher's "Launch with Nexora" is on.
+    nexora: Option<horizon_client::nexora::title::State>,
+    nexora_customize: Option<horizon_client::nexora::customize::Panel>,
     /// Armor slots: head, chest, legs, feet.
     armor: [Option<ItemStack>; 4],
     /// The off hand (Inventory slot 40, saved as slot 150; menu slot 504 here).
@@ -8123,6 +8129,21 @@ impl Game<'_> {
         if self.screen != Screen::Options && self.ui.options.calibration_fullscreen.is_some() {
             self.show_calibration(h);
         }
+        // Draw the same continuous Nexora video behind all title-owned
+        // screens, before Options/Mods return early. Never cover a live world.
+        let nexora_menu = self.title.as_ref().is_some_and(|t| t.nexora)
+            && horizon_client::nexora::clips().is_some();
+        let nexora_main = nexora_menu && self.screen == Screen::Playing
+            && self.title.as_ref().is_some_and(|t| t.is_main());
+        if nexora_menu {
+            batch.nexora_menu_background = true;
+            let name = self.options.player_name();
+            let state = self.nexora.get_or_insert_with(horizon_client::nexora::title::State::new);
+            state.draw(&mut batch, &self.gui.atlas, self.cursor, &name, nexora_main);
+            let requests = state.requests().to_vec();
+            state.clear_requests();
+            horizon_client::nexora::title::apply(&requests, Some(&mut self.audio), &mut state.voices);
+        }
         if self.screen == Screen::Win {
             self.draw_win_screen(&mut batch);
             // The early return skips the match below: the hook still sees the
@@ -8171,7 +8192,8 @@ impl Game<'_> {
             // TitleScreen.extractRenderState, then ToastManager over it: vanilla
             // draws the toast manager on every screen, so a pack download or a
             // resource-reload failure still shows on the title (#4428).
-            if let Some(title) = &self.title {
+            let show_title = !nexora_menu || self.nexora.as_ref().is_some_and(|state| matches!(state.phase, horizon_client::nexora::title::Phase::Title));
+            if let Some(title) = &self.title && show_title {
                 title.draw_with_items(
                     &self.gui.atlas,
                     Some(&self.pack.item_renderer),
@@ -8179,6 +8201,9 @@ impl Game<'_> {
                     self.cursor,
                     self.settings.file.bool("hideSplashTexts"),
                 );
+            }
+            if let Some(panel) = self.nexora_customize.as_mut() {
+                panel.draw(&mut batch, &self.gui.atlas, self.cursor);
             }
             self.draw_toasts(&mut batch, false);
             self.draw_tutorial_toasts(&mut batch, false);
@@ -11622,12 +11647,29 @@ impl Game<'_> {
         Ok(())
     }
     /// What the title screen asked for, from a click or Enter.
+    /// The title screen ended (a world opened): Nexora's clips and their sound end with it.
+    fn nexora_left_title(&mut self) {
+        if let Some(mut state) = self.nexora.take() {
+            state.leave();
+            let requests = state.requests().to_vec();
+            horizon_client::nexora::title::apply(
+                &requests,
+                Some(&mut self.audio),
+                &mut state.voices,
+            );
+        }
+        self.nexora_customize = None;
+    }
     fn title_action(&mut self, event_loop: &dyn EventLoopCtl, action: Action) -> Result<()> {
         match action {
             // A splitscreen player's title never ends the process (P1's does).
             Action::Quit if self.options.split_guest => {}
             Action::Quit => crate::game::exit_app(event_loop),
             Action::Options => self.open_options(true),
+            Action::Customize => {
+                // Nexora's Customize panel, over the title.
+                self.nexora_customize = Some(horizon_client::nexora::customize::Panel::new());
+            }
             Action::Accessibility => {
                 self.open_options_at(true, horizon_client::options_ui::Page::Accessibility)
             }
@@ -11740,7 +11782,8 @@ impl Game<'_> {
                         std::env::current_dir()?.join("saves"),
                         &self.options.resources,
                     )
-                    .with_user(|| self.options.player_name()),
+                    .with_user(|| self.options.player_name())
+                    .when_nexora(),
                 );
             }
             self.world_loader = Some(world_loading::WorldLoader::start(
@@ -11938,6 +11981,7 @@ impl Game<'_> {
         self.using = None;
         self.screen = Screen::Playing;
         self.title = None;
+        self.nexora_left_title();
         self.clear_lod();
         self.pending_uploads.clear();
         if let Some(r) = self.renderer.as_mut() {
@@ -12287,7 +12331,8 @@ impl Game<'_> {
                 std::env::current_dir()?.join("saves"),
                 &self.options.resources,
             )
-            .with_user(|| self.options.player_name()),
+            .with_user(|| self.options.player_name())
+                    .when_nexora(),
         );
         if let Some(title) = &mut self.title {
             title.last_server = self.settings.file.string("lastServer");
@@ -15512,13 +15557,24 @@ impl Game<'_> {
         }
         self.flush_ime(&mut hud);
         let title = self.shows_panorama();
+        // Nexora's clips cover the panorama on its title screen: it stands still there.
+        let nexora_title = title
+            && self
+                .title
+                .as_ref()
+                .is_some_and(|t| t.nexora);
         let (yaw, pitch) = if title {
             // PanoramaRenderer: the title cube spins at 0.1 degrees per tick, pitched 10 degrees.
             (
-                self.panorama_rotation.update(
-                    self.started.elapsed().as_secs_f32(),
-                    self.settings.file.double("panoramaScrollSpeed") as f32,
-                ),
+                if nexora_title {
+                    self.panorama_rotation
+                        .frozen(self.started.elapsed().as_secs_f32())
+                } else {
+                    self.panorama_rotation.update(
+                        self.started.elapsed().as_secs_f32(),
+                        self.settings.file.double("panoramaScrollSpeed") as f32,
+                    )
+                },
                 10.0,
             )
         } else {
@@ -17605,10 +17661,13 @@ impl Game<'_> {
             self.sync_toggle(SPRINT);
         }
         // `PackSelectionScreen.onFilesDrop` on the Create New World screen.
-        if let WindowEvent::DroppedFile(path) = &event
-            && let Some(title) = &mut self.title
-        {
-            title.drop_file(path.clone());
+        if let WindowEvent::DroppedFile(path) = &event {
+            // Nexora's Customize takes a skin or a cape PNG dropped on it.
+            if let Some(panel) = self.nexora_customize.as_mut() {
+                panel.import_dropped(path);
+            } else if let Some(title) = &mut self.title {
+                title.drop_file(path.clone());
+            }
         }
         // Fullscreen is a window shortcut, before screens consume keyboard input.
         if let WindowEvent::KeyboardInput { event, .. } = &event
@@ -18020,9 +18079,16 @@ impl Game<'_> {
                         if matches!(self.screen, Screen::Inventory | Screen::Creative) {
                             self.inventory_drag_move();
                         }
-                        if let Some(title) = &mut self.title {
+                        if let Some(panel) = self.nexora_customize.as_mut() {
+                            panel.drag(self.cursor.0, self.cursor.1);
+                        } else if let Some(title) = &mut self.title {
                             title.drag(self.cursor, (b.width, b.height));
                             title.drag_field(&self.gui.atlas, self.cursor.0);
+                        }
+                        if self.nexora_customize.is_none()
+                            && let Some(state) = self.nexora.as_mut()
+                        {
+                            state.drag(self.cursor);
                         }
                         if self.dragging && self.screen == Screen::Options {
                             let _ = b;
@@ -18232,9 +18298,15 @@ impl Game<'_> {
                     button: MouseButton::Left,
                     ..
                 } if self.title.is_some() && self.screen != Screen::Options => {
+                    if let Some(panel) = self.nexora_customize.as_mut() {
+                        panel.release();
+                    }
                     if let Some(title) = &mut self.title {
                         title.release();
                         title.release_field();
+                    }
+                    if let Some(state) = self.nexora.as_mut() {
+                        state.release();
                     }
                 }
                 WindowEvent::MouseInput {
@@ -18242,6 +18314,20 @@ impl Game<'_> {
                     button: MouseButton::Left,
                     ..
                 } if self.title.is_some() && state == ElementState::Pressed => {
+                    // Nexora's Customize panel takes the press; the reveal's skips it.
+                    if let Some(panel) = self.nexora_customize.as_mut() {
+                        if panel.click(self.cursor.0, self.cursor.1) {
+                            self.nexora_customize = None;
+                        }
+                        self.audio.play_button_click();
+                        return Ok(());
+                    }
+                    if let Some(state) = self.nexora.as_mut()
+                        && state.introducing()
+                    {
+                        state.skip();
+                        return Ok(());
+                    }
                     let size = self
                         .renderer
                         .as_ref()
@@ -18687,7 +18773,9 @@ impl Game<'_> {
                                 }
                             }
                             PhysicalKey::Code(KeyCode::Escape) => {
-                                if let Some(t) = self.title.as_mut() {
+                                if self.nexora_customize.take().is_some() {
+                                    // Nexora's Customize panel closes first.
+                                } else if let Some(t) = self.title.as_mut() {
                                     t.escape();
                                     self.reopen_data_packs(event_loop)?;
                                 }
@@ -19433,6 +19521,8 @@ impl<'a> Game<'a> {
             scope_scale: 0.5,
             frame_ticks: 0.0,
             title: None,
+            nexora: None,
+            nexora_customize: None,
             armor: [None, None, None, None],
             offhand: None,
             hotbar_pop: [0; 10],
@@ -19827,7 +19917,8 @@ impl Game<'_> {
                     std::env::current_dir()?.join("saves"),
                     &self.options.resources,
                 )
-                .with_user(|| self.options.player_name()),
+                .with_user(|| self.options.player_name())
+                    .when_nexora(),
             );
         }
         self.pending_entry = Some(entry);
@@ -19904,7 +19995,8 @@ impl Game<'_> {
                                 std::env::current_dir()?.join("saves"),
                                 &self.options.resources,
                             )
-                            .with_user(|| self.options.player_name()),
+                            .with_user(|| self.options.player_name())
+                    .when_nexora(),
                         );
                     }
                     self.screen = Screen::Playing;
@@ -21696,6 +21788,10 @@ impl Loading {
                 let bundle = self.gui.as_ref().expect("the menu bundle was just set");
                 renderer.set_loading_ui(&bundle.atlas, bundle.panorama.as_ref())
             };
+            // The loading renderer was rebuilt: Nexora's pictures go up again.
+            if set_ui_result.is_ok() {
+                horizon_client::nexora::loading::reset_upload();
+            }
             if let Err(e) = set_ui_result {
                 #[cfg(target_os = "android")]
                 {

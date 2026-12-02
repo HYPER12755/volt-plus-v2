@@ -141,3 +141,21 @@ Contributions, bug reports and optimisations are welcome.
   <b>Volt Plus</b> is built and maintained by its owner.<br />
   Questions, bug reports and builds: <a href="https://discord.gg/pSVVJ7PbrJ">Discord</a> · <a href="https://github.com/decreased890-del/volt-plus">GitHub</a>
 </p>
+
+### Nexora assets
+
+The launcher’s Nexora toggle starts the game with `--nexora`; leaving it off
+keeps the normal Volt+ experience. The baked clips and loading image are in
+`crates/horizon-client/assets/nexora`. For desktop distribution, copy that
+folder to `nexora` beside the game version, or to the launcher's data directory
+as `nexora`. The Android build packages this folder as `nexora.zip` and unpacks
+it into app storage.
+
+To regenerate the assets from the original videos, install Python 3 and ffmpeg,
+then run:
+
+```sh
+python3 tools/nexora_assets.py --intro intro.mp4 --background creature.mp4 \
+  --loading design/nexora/loading-screen.png \
+  --out crates/horizon-client/assets/nexora --intro-fps 30 --width 854
+```
