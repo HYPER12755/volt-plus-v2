@@ -464,12 +464,12 @@ fn clip_audio(clip: &str) -> Option<(Arc<Vec<f32>>, u32)> {
         "background" => &manifest.background,
         _ => return None,
     };
-    let path = spec.audio.as_ref()?;
+    let path = crate::nexora::assets_dir()?.join(spec.audio.as_ref()?);
     let rate = spec.audio_rate;
     if rate == 0 {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = std::fs::read(&path).ok()?;
     let samples: Vec<f32> = bytes
         .chunks_exact(4)
         .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
