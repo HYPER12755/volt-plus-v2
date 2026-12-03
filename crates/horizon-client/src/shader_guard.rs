@@ -182,6 +182,50 @@ pub fn last_exit(home: &Path) -> Option<String> {
     })
 }
 
+/// The lines of the previous run's log that say something about a pack: the engine's own
+/// errors, wgpu validation, and the pack footprint line. Everything else in a log is the
+/// world loading, and a report full of that is a report nobody reads.
+pub fn crash_report(home: &Path, pack: &str, stage: &str) -> String {
+    let mut out = format!("volt-plus: shader pack crash\npack: {pack}\nstage: {stage}\n");
+    if let Some(exit) = last_exit(home) {
+        out.push_str(&format!("android: {exit}\n"));
+    }
+    if let Ok(text) = std::fs::read_to_string(home.join("performance/last-rust-panic.txt")) {
+        let first: Vec<&str> = text.lines().take(6).collect();
+        out.push_str("rust panic:\n");
+        out.push_str(&first.join("\n"));
+        out.push('\n');
+    }
+    if let Ok(text) = std::fs::read_to_string(home.join("performance/previous-run.log")) {
+        let interesting: Vec<&str> = text
+            .lines()
+            .rev()
+            .take(2000)
+            .filter(|line| {
+                let lower = line.to_ascii_lowercase();
+                lower.contains("shader pack")
+                    || lower.contains("wgpu")
+                    || lower.contains("panic")
+                    || lower.contains("error")
+                    || lower.contains("validation")
+                    || lower.contains("pipeline")
+            })
+            .take(14)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if !interesting.is_empty() {
+            out.push_str("--- last run, pack lines ---\n");
+            for line in interesting {
+                out.push_str(&line.chars().take(220).collect::<String>());
+                out.push('\n');
+            }
+        }
+    }
+    out.chars().take(4000).collect()
+}
+
 /// Human-readable description of a stage for the launcher's recovery message.
 pub fn stage_label(stage: &str) -> &'static str {
     match stage {

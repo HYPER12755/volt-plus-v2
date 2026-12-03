@@ -651,7 +651,6 @@ impl Launcher {
         // of being launched again: a shader pack must never be able to close the game.
         let shader_home = catalog.config.game_home(&home);
         if let Some((pack, stage)) = horizon_client::shader_guard::take_pending(&shader_home) {
-            let stage = horizon_client::shader_guard::stage_label(&stage);
             // Android's own account of the death, when it left one: a native crash in the
             // driver and an ANR look the same on the screen and are not the same bug.
             let why = match horizon_client::shader_guard::last_exit(&home) {
@@ -661,6 +660,16 @@ impl Launcher {
                 }
                 None => String::new(),
             };
+            // A crash report the player can actually hand over: the stage, Android's reason, and
+            // the pack's own lines from the last run, on the clipboard, because a snackbar is
+            // read once and gone.
+            let report = horizon_client::shader_guard::crash_report(&home, &pack, &stage);
+            {
+                use horizon_client::clipboard::Clipboard;
+                let mut board = horizon_client::clipboard::SystemClipboard::default();
+                board.set(&report);
+            }
+            let stage = horizon_client::shader_guard::stage_label(&stage);
             // Turn Off Heavy Packs, the safeguard as a switch (Settings, Shaders): on, the pack
             // is turned off and stays off until it is picked again; off, it stays picked and
             // the next start tries it once more, as the player asked.
@@ -669,7 +678,7 @@ impl Launcher {
                     "shader pack {pack}: closed the game {stage}; it stays picked (Turn Off Heavy Packs is off)"
                 );
                 catalog.status = format!(
-                    "Shader pack '{pack}' closed the game {stage}. Turn Off Heavy Packs is off, so it stays picked and the next start tries it again.{why}"
+                    "Shader pack '{pack}' closed the game {stage}. Turn Off Heavy Packs is off, so it stays picked and the next start tries it again.{why} The report is on your clipboard."
                 );
             } else {
                 // Turning the pick off only lasts until the player selects the pack again;
@@ -692,7 +701,7 @@ impl Launcher {
                 }
                 horizon_client::android_runtime::configure_shader_compat(true);
                 catalog.status = format!(
-                    "Shader pack '{pack}' closed the game {stage}, so it stays off. To keep it on, turn off Turn Off Heavy Packs in Settings. Mobile Shader Compatibility is on; pick a pack in Shaders to try one (the same pack included).{why}"
+                    "Shader pack '{pack}' closed the game {stage}, so it stays off. To keep it on, turn off Turn Off Heavy Packs in Settings. Mobile Shader Compatibility is on; pick a pack in Shaders to try one (the same pack included).{why} The report is on your clipboard."
                 );
             }
         }
