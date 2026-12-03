@@ -657,7 +657,11 @@ impl Launcher {
             && crate::diagnostics::previous_unclean(&home)
             && !horizon_client::shader_guard::is_blocked(&shader_home, &pack)
         {
-            let report = horizon_client::shader_guard::crash_report(&home, &pack, &stage);
+            let report = format!(
+                "renderer: {:?}\n{}",
+                catalog.config.renderer,
+                horizon_client::shader_guard::crash_report(&home, &pack, &stage)
+            );
             use horizon_client::clipboard::Clipboard;
             let mut board = horizon_client::clipboard::SystemClipboard::default();
             board.set(&report);
@@ -675,7 +679,13 @@ impl Launcher {
             // A crash report the player can actually hand over: the stage, Android's reason, and
             // the pack's own lines from the last run, on the clipboard, because a snackbar is
             // read once and gone.
-            let report = horizon_client::shader_guard::crash_report(&home, &pack, &stage);
+            // The backend belongs in the report: the same pack can die on OpenGL ES and run on
+            // Vulkan, and that is the first thing to know.
+            let report = format!(
+                "renderer: {:?}\n{}",
+                catalog.config.renderer,
+                horizon_client::shader_guard::crash_report(&home, &pack, &stage)
+            );
             {
                 use horizon_client::clipboard::Clipboard;
                 let mut board = horizon_client::clipboard::SystemClipboard::default();
