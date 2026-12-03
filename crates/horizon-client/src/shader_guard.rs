@@ -143,6 +143,45 @@ pub fn take_pending(game_home: &Path) -> Option<(String, String)> {
     Some(pending)
 }
 
+/// What Android says killed the previous run, one line: `native_crash: SIGSEGV (signal 11)`.
+/// Read from the exit history the launcher collects at every start, so a pack that closes the
+/// game can be reported as *what* closed it and not only as *when* — a native crash in the
+/// driver and an ANR the system got tired of are different bugs.
+pub fn last_exit(home: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(home.join("performance/android-exits.json")).ok()?;
+    let report: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let exit = report.get("exits")?.as_array()?.first()?;
+    let reason = exit
+        .get("reason_name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown");
+    let description = exit
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let description = description.lines().next().unwrap_or_default().trim();
+    let description: String = description.chars().take(160).collect();
+    // How much memory the process held when it died: a pack that asks for more video memory
+    // than the phone has is killed by the system, and the number says so.
+    let mib = |key: &str| {
+        exit.get(key)
+            .and_then(serde_json::Value::as_u64)
+            .map(|kib| kib / 1024)
+    };
+    let memory = match (mib("pss_kib"), mib("rss_kib")) {
+        (Some(pss), Some(rss)) => format!(" ({pss} MiB pss, {rss} MiB rss)"),
+        (Some(pss), None) => format!(" ({pss} MiB pss)"),
+        (None, Some(rss)) => format!(" ({rss} MiB rss)"),
+        (None, None) => String::new(),
+    };
+    Some(match (description.is_empty(), memory.is_empty()) {
+        (true, true) => reason.to_owned(),
+        (false, true) => format!("{reason}: {description}"),
+        (true, false) => format!("{reason}{memory}"),
+        (false, false) => format!("{reason}: {description}{memory}"),
+    })
+}
+
 /// Human-readable description of a stage for the launcher's recovery message.
 pub fn stage_label(stage: &str) -> &'static str {
     match stage {
@@ -170,6 +209,27 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn the_last_exit_says_what_killed_the_process() {
+        let home = tmp();
+        assert_eq!(last_exit(&home), None, "nothing collected yet");
+        std::fs::create_dir_all(home.join("performance")).unwrap();
+        std::fs::write(
+            home.join("performance/android-exits.json"),
+            r#"{"schema":2,"collection_status":"ok","exits":[
+                {"reason_name":"native_crash","description":"SIGSEGV (signal 11) at 0x0
+                 in libGLES_mali.so","pss_kib":2097152,"rss_kib":1048576},
+                {"reason_name":"user_requested","description":""}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            last_exit(&home).as_deref(),
+            Some("native_crash: SIGSEGV (signal 11) at 0x0 (2048 MiB pss, 1024 MiB rss)"),
+            "the newest exit, its first line, and the memory it held"
+        );
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
