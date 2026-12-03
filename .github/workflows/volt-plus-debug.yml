@@ -191,9 +191,19 @@ jobs:
                   'Installs side-by-side with the main `Volt Plus` app for isolated testing.\n'
               )
           PY
+      - name: Say which bit-ness the artifact is
+        env:
+          ABI: ${{ matrix.abi }}
+        run: |
+          case "$ABI" in
+            arm64-v8a) label=arm64-v8a-64-bit ;;
+            armeabi-v7a) label=armeabi-v7a-32-bit ;;
+            *) label="$ABI-both" ;;
+          esac
+          echo "ABI_LABEL=$label" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: volt-plus-debug-${{ github.run_number }}-${{ matrix.abi }}
+          name: volt-plus-debug-${{ github.run_number }}-${{ env.ABI_LABEL }}
           path: dist/
           if-no-files-found: error
           retention-days: 14

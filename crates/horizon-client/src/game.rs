@@ -19161,6 +19161,12 @@ impl Game<'_> {
     }
     /// The loop ended: close the pads' output, save the world, write the perf report.
     pub(super) fn shut_down(&mut self) {
+        // A clean shutdown, not a crash: the shader-launch guard must not read the marker
+        // left for this launch as one next time. A driver or kernel kill never gets here.
+        #[cfg(target_os = "android")]
+        if let Some(home) = Self::options_path().parent() {
+            horizon_client::shader_guard::clear_pending(home);
+        }
         self.pad_close_output();
         if let Err(e) = self.save_for_exit() {
             log::warn!("Horizon: failed to save the world on exit: {e}");

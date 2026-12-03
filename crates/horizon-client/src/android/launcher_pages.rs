@@ -524,8 +524,10 @@ pub(super) enum Action {
     ToggleGameAnimations,
     ToggleGestureControls,
     ToggleShaderCompatibility,
+    ToggleShaderPackGuard,
     ToggleDiscordPresence,
     CloseDiagnosticsSummary,
+    CloseLastRun,
     OpenReportsFolder,
     // Experimental settings actions
     ToggleSuperPerf,
@@ -3399,6 +3401,9 @@ impl Launcher {
         }
         if !self.hide_ui && self.diagnostics_modal_open {
             self.draw_diagnostics_summary_modal(&mut ui, w, h);
+        }
+        if !self.hide_ui && self.last_run_open {
+            self.draw_last_run_modal(&mut ui, w, h);
         }
         if !self.hide_ui {
             self.draw_update_fullscreen_ui(&mut ui, w, h);
@@ -7687,6 +7692,71 @@ impl Launcher {
         );
     }
 
+    /// The last run's crash report, in full and on the screen: a snackbar is gone before it can
+    /// be read twice, and after a game that froze the phone this text is the only account of it
+    /// the player can hand over without a cable.
+    fn draw_last_run_modal(&mut self, ui: &mut Ui, w: f32, h: f32) {
+        let Some(lines) = self.last_run.clone() else {
+            self.last_run_open = false;
+            return;
+        };
+        self.targets.clear();
+        self.list_targets.clear();
+        self.list_view = None;
+
+        let modal_t = self.anim.modal_anim.clamp(0.25, 1.0);
+        ui.rounded(
+            0.0,
+            0.0,
+            w,
+            h,
+            0.0,
+            horizon_client::hud::rgba(4, 6, 14, (198.0 * modal_t) as u8),
+        );
+
+        let mw = (w - 28.0).clamp(300.0, 560.0);
+        let line_h = 15.5;
+        let shown: Vec<&String> = lines.iter().take(16).collect();
+        let mh = (92.0 + shown.len() as f32 * line_h).clamp(180.0, (h - 32.0).max(180.0));
+        let mx = (w - mw) * 0.5;
+        let my = (h - mh) * 0.5;
+
+        ui.rounded(mx, my, mw, mh, 12.0, my3_surface());
+        ui.border(mx, my, mw, mh, 12.0, my3_accent());
+        ui.text(
+            Face::SemiBold,
+            16.0,
+            mx + 16.0,
+            my + 13.0,
+            my3_text(),
+            "Last run",
+        );
+        ui.text(
+            Face::Regular,
+            10.5,
+            mx + 16.0,
+            my + 33.0,
+            my3_muted(),
+            "What the game was doing when it ended. Screenshot this to report it.",
+        );
+
+        let mut y = my + 54.0;
+        for line in shown {
+            let fitted = ui.fit_text(Face::Mono, 10.2, line, mw - 32.0);
+            ui.text(Face::Mono, 10.2, mx + 16.0, y, my3_text(), &fitted);
+            y += line_h;
+        }
+
+        button(
+            ui,
+            &mut self.targets,
+            [mx + 16.0, my + mh - 46.0, mw - 32.0, 34.0],
+            "Close",
+            Action::CloseLastRun,
+            false,
+        );
+    }
+
     fn draw_diagnostics_summary_modal(&mut self, ui: &mut Ui, w: f32, h: f32) {
         self.targets.clear();
         self.list_targets.clear();
@@ -8592,7 +8662,7 @@ impl Launcher {
                 let game_anim_off = c.disable_game_animations || touch_cfg.disable_game_animations;
                 let gesture_on = c.gesture_controls || touch_cfg.gesture_controls;
 
-                let rows: [(&str, &str, SettingControl<'_>); 14] = [
+                let rows: [(&str, &str, SettingControl<'_>); 15] = [
                     (
                         "Launcher UI scale (Phone DPI)",
                         "Adapts launcher cards, text and buttons to your screen DPI",
@@ -8622,6 +8692,14 @@ impl Launcher {
                         SettingControl::Toggle(
                             c.shader_compatibility,
                             Action::ToggleShaderCompatibility,
+                        ),
+                    ),
+                    (
+                        "Turn Off Heavy Packs",
+                        "If the GPU gives up with a shader pack on, turn it off and keep it off until you pick it again. Off: the pack stays picked and is tried again",
+                        SettingControl::Toggle(
+                            c.shader_pack_guard,
+                            Action::ToggleShaderPackGuard,
                         ),
                     ),
                     (
@@ -12111,6 +12189,9 @@ impl Launcher {
             Some(Action::CloseDiagnosticsSummary) => {
                 self.diagnostics_modal_open = false;
             }
+            Some(Action::CloseLastRun) => {
+                self.last_run_open = false;
+            }
             Some(Action::OpenReportsFolder) => {
                 self.diagnostics_modal_open = false;
                 self.catalog.status = if crate::platform::open_documents("reports") {
@@ -12168,6 +12249,18 @@ impl Launcher {
                     "Mobile Shader Compatibility is on: shader packs use the safe built-in mobile shader."
                 } else {
                     "Mobile Shader Compatibility is off: shader packs build their own GPU programs. A pack that cannot compile may close the game."
+                }
+                .into();
+            }
+            Some(Action::ToggleShaderPackGuard) => {
+                let next = !self.catalog.config.shader_pack_guard;
+                self.catalog.config.shader_pack_guard = next;
+                self.mark_config_dirty();
+                self.apply_experimental_in_memory();
+                self.catalog.status = if next {
+                    "Turn Off Heavy Packs is on: a pack that closes the game stays off until you pick it again."
+                } else {
+                    "Turn Off Heavy Packs is off: a pack that closes the game stays picked and is tried again at the next start."
                 }
                 .into();
             }
@@ -13309,6 +13402,7 @@ impl Launcher {
             } else if !cfg.super_perf_mode {
                 settings.horizon.upload_budget_kib = 2048;
             }
+            settings.horizon.shader_pack_guard = cfg.shader_pack_guard;
             settings.horizon.cave_culling = true;
             settings.horizon.entity_culling = true;
             if !(cfg.render_scale.percent() == 100 && settings.horizon.resolution_scale > 100) {
