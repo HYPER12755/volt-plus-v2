@@ -16730,6 +16730,7 @@ impl ApplicationHandler for Game<'_> {
             self.previous = Instant::now();
             return;
         }
+        launch_step("loading:renderer");
         if self.window.is_some() {
             return;
         }
@@ -19171,8 +19172,11 @@ impl Game<'_> {
         // A run a failed frame or a panic ended is not a clean one: its marker stays, so
         // that a pack still inside its first frames is blamed as it is for a process death.
         #[cfg(target_os = "android")]
-        if !horizon_client::android_runtime::game_ended_badly() {
-            if let Some(home) = Self::options_path().parent() {
+        if let Some(home) = Self::options_path().parent() {
+            if horizon_client::android_runtime::game_ended_badly() {
+                horizon_client::shader_guard::launch_step(home, "ended:error");
+            } else {
+                horizon_client::shader_guard::launch_clean(home);
                 horizon_client::shader_guard::clear_pending(home);
             }
         }
@@ -20509,13 +20513,19 @@ fn load_resources(
     progress: &Progress,
     publish: &mut dyn FnMut(UiResources, &std::path::Path),
 ) -> Result<Loaded> {
+    launch_step("loading:resources");
     let threads = if cfg!(target_os = "android") && settings.horizon.workers == 0 {
         std::thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(1).clamp(2, 6))
     } else {
         settings.horizon.worker_threads()
     };
     horizon_client::sprites::set_texture_budget(settings.horizon.texture_budget_mib);
-    horizon_client::sprites::set_labpbr_maps(shader_packs::picks_native_pack(settings));
+    // Only a native pack's material stage reads the LabPBR maps, and Mobile Shader
+    // Compatibility runs no pack stage at all: without one they cost neither loading time
+    // nor video memory, and the pack is not even opened to ask.
+    let labpbr = !(cfg!(target_os = "android") && horizon_client::android_runtime::shader_compat())
+        && shader_packs::picks_native_pack(settings);
+    horizon_client::sprites::set_labpbr_maps(labpbr);
     // Stage A: the menu bundle (atlas and panorama). With a loading screen it is
     // published at once so the title screen can appear while the world bundle
     // loads; the synchronous launch instead carries it in `Loaded`.
@@ -21349,6 +21359,17 @@ fn exit_app(events: &dyn event_loop::EventLoopCtl) {
     #[cfg(target_os = "android")]
     let _ = events;
 }
+
+/// Names the step a launch is in, beside the shader-pack marker: a process that dies
+/// leaves it for the next launcher start, the only witness there is. Android only.
+fn launch_step(step: &str) {
+    #[cfg(target_os = "android")]
+    if let Some(home) = Game::options_path().parent() {
+        horizon_client::shader_guard::stage(home, step);
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = step;
+}
 /// The window system ended the event loop with a failure (on Linux, a compositor dropping the
 /// connection after a protocol error) while fullscreen was on: the next start opens windowed, so a
 /// fullscreen the system can't show doesn't crash every launch (#2904).
@@ -21564,6 +21585,7 @@ impl Loading {
             }
             return;
         }
+        launch_step("loading:renderer");
         if self.window.is_some() {
             return;
         }
@@ -22019,6 +22041,7 @@ impl Loading {
         }
     }
     fn finish(&mut self, mut loaded: Loaded) -> Result<Option<split::Split<'static>>> {
+        launch_step("loading:world");
         let handoff_at = Instant::now();
         let mut options = self.options.take().ok_or("loading already finished")?;
         options.resources = loaded.root.clone();
@@ -22285,6 +22308,20 @@ impl ApplicationHandler for App {
         }
     }
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        // A run that ends on an error is not a clean one, whatever ended it (a failed
+        // frame, a surface that would not come back, the loading screen giving up): the
+        // shader-launch guard keeps its marker for the launcher, as it does for a process
+        // that died. Noted before `shut_down` reads it.
+        #[cfg(target_os = "android")]
+        {
+            let error = match self {
+                App::Ready(game) => game.host.error.as_ref(),
+                App::Loading(loading) => loading.error.as_ref(),
+            };
+            if error.is_some() {
+                horizon_client::android_runtime::note_game_ended_badly();
+            }
+        }
         if let App::Ready(game) = self {
             game.exiting(event_loop);
         }

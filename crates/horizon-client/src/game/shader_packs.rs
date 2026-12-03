@@ -182,10 +182,16 @@ static SHADER_GPU_BUILD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// renderer's breadcrumb (the pass of the pack's first frames it is in) stays on disk.
 static NOTED_STAGES: [&str; 6] = ["compile", "pipelines", "install", "compat", "volt", "native"];
 static LAST_NOTED_STAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+/// Whether the launch's log says that the picked pack drew its first frames.
+#[cfg(target_os = "android")]
+static GUARD_PASSED_NOTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// Forgets the stage noted last: the next one is written again (a new pick is a new launch).
 fn forget_noted_shader_stage() {
     LAST_NOTED_STAGE.store(u8::MAX, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_os = "android")]
+    GUARD_PASSED_NOTED.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
 pub fn pending_shader_pack_status() -> Option<String> {
@@ -472,12 +478,12 @@ impl Game<'_> {
         }
         self.pack_ids = None;
         if let Some(renderer) = &mut self.renderer {
-            renderer.set_shader_pack(dimension, None, &[]);
-            // `set_shader_pack` only replaces a pack of the `shaders/` kind: one of
-            // Horizon's own packs that ran until now (compatibility turned on while the
-            // game was in the background, say) is dropped here, so that no pack pipeline
-            // runs in a fallback.
-            let _ = renderer.set_native_shader_pack(None);
+            // The engine's own pipelines, exactly as without a pack: nothing of a pack is
+            // left in the renderer, of either kind. (`set_shader_pack(dimension, None, ..)`
+            // would mark the dimension as loaded with a pack of the `shaders/` kind that
+            // draws nothing, which is not the vanilla renderer: its fog culling, terrain
+            // split and late sky all read a loaded pack.)
+            renderer.drop_shader_packs();
         }
         self.native_shaders.fallback_dim = Some(dimension);
         self.native_shaders.fallback_name = Some(name.to_owned());
@@ -501,6 +507,11 @@ impl Game<'_> {
             return;
         }
         if let Some(home) = Self::options_path().parent() {
+            // Once: the launch's log says from here on that the pack had drawn its first
+            // frames, so a run that dies later is not mistaken for one that died in them.
+            if !GUARD_PASSED_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                horizon_client::shader_guard::launch_step(home, "guard:passed");
+            }
             horizon_client::shader_guard::clear_pending(home);
         }
     }
@@ -513,6 +524,12 @@ impl Game<'_> {
         }
         self.native_shaders.guard_rendered_frames =
             self.native_shaders.guard_rendered_frames.saturating_add(1);
+        if self.native_shaders.guard_rendered_frames == 1
+            && let Some(home) = Self::options_path().parent()
+        {
+            // The launch's log says from here on that a first frame reached the screen.
+            horizon_client::shader_guard::launch_step(home, "first-frame");
+        }
         self.native_shaders
             .guard_started
             .get_or_insert_with(std::time::Instant::now);
@@ -553,7 +570,9 @@ impl Game<'_> {
             if cfg!(target_os = "android") {
                 let options = Self::options_path();
                 if let Some(home) = options.parent() {
-                    horizon_client::shader_guard::mark_pending(home, picked);
+                    // The launcher started this launch's log when Play was pressed: the
+                    // steps it took to get here stay in it.
+                    horizon_client::shader_guard::mark_pending_again(home, picked);
                     // The renderer says which pass it is in while the pack's first frames run:
                     // that breadcrumb is the only thing that survives a GPU hang.
                     horizon_client::shader_guard::configure_trace(home);

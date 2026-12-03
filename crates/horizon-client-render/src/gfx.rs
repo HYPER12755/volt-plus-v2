@@ -5913,6 +5913,8 @@ impl Renderer {
         self.pack_post = None;
         self.native = None;
         self.pack_atlas = None;
+        // No pack's first frames are running: nothing to leave breadcrumbs for.
+        crate::crash::trace_window(false);
         self.invalidate_menu_blur();
     }
     /// Whether one of Horizon's own packs is within the first frames the renderer leaves

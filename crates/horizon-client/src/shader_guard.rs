@@ -16,6 +16,12 @@ pub const PENDING_FILE: &str = "shader-pack.pending";
 /// screen; this keeps the answer so that picking it again is an explicit choice and
 /// every launch in between stays safe.
 pub const BLOCKED_FILE: &str = "shader-pack.blocked";
+/// The steps of the current launch, one a line, beside the marker. The marker is removed
+/// while a run is still going (a pack that drew its first frames, a clean return), but
+/// this is not: its last line is `clean` only when the run returned to the launcher
+/// normally. What the next start finds instead is where the process died — whether or
+/// not a marker, or a pack, was involved.
+pub const LAUNCH_LOG: &str = "shader-pack.launch-log";
 /// Names kept: a pack file name is short, and the list only grows by crashes.
 const BLOCKED_MAX: usize = 32;
 
@@ -25,6 +31,69 @@ pub fn pending_path(game_home: &Path) -> PathBuf {
 
 pub fn blocked_path(game_home: &Path) -> PathBuf {
     game_home.join(BLOCKED_FILE)
+}
+
+pub fn launch_log_path(game_home: &Path) -> PathBuf {
+    game_home.join(LAUNCH_LOG)
+}
+
+/// Starts the log of a launch with `pack` (empty: none picked).
+pub fn begin_launch(game_home: &Path, pack: &str) {
+    let _ = std::fs::create_dir_all(game_home);
+    let _ = std::fs::write(
+        launch_log_path(game_home),
+        format!("pack: {}\n", pack.trim()),
+    );
+}
+
+/// Adds a step to the log of the current launch. A process that dies a moment later
+/// leaves this as the last line, which no log written after the fact can say.
+pub fn launch_step(game_home: &Path, step: &str) {
+    use std::io::Write;
+    let step = step.trim();
+    if step.is_empty() {
+        return;
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(launch_log_path(game_home))
+    else {
+        return;
+    };
+    let _ = writeln!(file, "{step}");
+}
+
+/// The run returned to the launcher normally: nothing in its log is worth reporting.
+pub fn launch_clean(game_home: &Path) {
+    launch_step(game_home, "clean");
+}
+
+/// The pack the last launch ran and the step it was last in, unless that run ended
+/// cleanly (`None`). A launch that died before its first step reads as `start`.
+pub fn last_launch(game_home: &Path) -> Option<(String, String)> {
+    let text = std::fs::read_to_string(launch_log_path(game_home)).ok()?;
+    let mut pack = String::new();
+    let mut step = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        match line.strip_prefix("pack: ") {
+            Some(name) => pack = name.trim().to_owned(),
+            None if !line.is_empty() => step = line.to_owned(),
+            None => {}
+        }
+    }
+    if step == "clean" {
+        return None;
+    }
+    Some((
+        pack,
+        if step.is_empty() {
+            "start".to_owned()
+        } else {
+            step
+        },
+    ))
 }
 
 /// The pack names known to have closed the game in this game folder.
@@ -92,8 +161,15 @@ pub fn unblock(game_home: &Path, pack: &str) {
 }
 
 /// Notes that `pack` is being launched. The name is stored so the recovery
-/// message can say which pack was involved.
+/// message can say which pack was involved. A launch's log starts here.
 pub fn mark_pending(game_home: &Path, pack: &str) {
+    begin_launch(game_home, pack);
+    mark_pending_again(game_home, pack);
+}
+
+/// Notes that `pack` is being launched, keeping the steps the launch's log already
+/// holds (the game names the pick again once its first frame asks for the pack).
+pub fn mark_pending_again(game_home: &Path, pack: &str) {
     let pack = pack.trim();
     if pack.is_empty() {
         clear_pending(game_home);
@@ -104,12 +180,14 @@ pub fn mark_pending(game_home: &Path, pack: &str) {
 
 /// Records how far the launch of the pending pack has got (`compile`, `pipelines`,
 /// `install`, ...). A process that dies later leaves that stage behind, so the next
-/// launcher run can tell the player *where* the pack took the game down.
+/// launcher run can tell the player *where* the pack took the game down. The step goes
+/// into the launch's log as well, which stays when no marker is there to hold it.
 pub fn stage(game_home: &Path, stage: &str) {
     let stage = stage.trim();
     if stage.is_empty() {
         return;
     }
+    launch_step(game_home, stage);
     let Some((pack, _)) = pending(game_home) else {
         return;
     };
@@ -203,7 +281,12 @@ pub fn last_exit(home: &Path) -> Option<String> {
 /// errors, wgpu validation, and the pack footprint line. Everything else in a log is the
 /// world loading, and a report full of that is a report nobody reads.
 pub fn crash_report(home: &Path, pack: &str, stage: &str) -> String {
-    let mut out = format!("volt-plus: shader pack crash\npack: {pack}\nstage: {stage}\n");
+    let pack = pack.trim();
+    let mut out = if pack.is_empty() {
+        format!("volt-plus: game run ended without a clean exit\nstage: {stage}\n")
+    } else {
+        format!("volt-plus: shader pack crash\npack: {pack}\nstage: {stage}\n")
+    };
     if let Some(exit) = last_exit(home) {
         out.push_str(&format!("android: {exit}\n"));
     }
@@ -258,7 +341,13 @@ pub fn stage_label(stage: &str) -> &'static str {
         "volt" => "while loading Volt Shaders",
         "volt:runtime" => "while building Volt Shaders",
         mark if mark.starts_with("volt:") => "while drawing Volt Shaders",
-        _ => "while starting the game with the pack",
+        "loading:renderer" => "while creating the renderer",
+        "loading:resources" => "while loading the game's resources",
+        "loading:world" => "while starting the world",
+        "first-frame" => "after its first frame reached the screen",
+        "guard:passed" => "after the pack had drawn its first frames",
+        "ended:error" | "ended:badly" => "on an error",
+        _ => "while starting the game",
     }
 }
 
@@ -358,6 +447,63 @@ mod tests {
         mark_pending(&home, "BSL");
         clear_pending(&home);
         assert_eq!(pending(&home), None);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_launch_log_keeps_its_last_step_until_the_run_ends_cleanly() {
+        let home = tmp();
+        assert_eq!(last_launch(&home), None, "no launch yet");
+        mark_pending(&home, "BSL");
+        assert_eq!(
+            last_launch(&home),
+            Some(("BSL".to_owned(), "start".to_owned())),
+            "a launch that died before its first step"
+        );
+        stage(&home, "loading:resources");
+        stage(&home, "native:build");
+        assert_eq!(
+            last_launch(&home),
+            Some(("BSL".to_owned(), "native:build".to_owned())),
+            "the step it died in"
+        );
+        // The marker goes when the pack has drawn its first frames; the log does not.
+        clear_pending(&home);
+        assert_eq!(
+            last_launch(&home),
+            Some(("BSL".to_owned(), "native:build".to_owned()))
+        );
+        launch_clean(&home);
+        assert_eq!(last_launch(&home), None, "a run that returned normally");
+        // The game naming its pick again keeps the steps so far.
+        mark_pending(&home, "BSL");
+        stage(&home, "compat");
+        mark_pending_again(&home, "BSL");
+        assert_eq!(
+            last_launch(&home),
+            Some(("BSL".to_owned(), "compat".to_owned()))
+        );
+        // Another launch starts over, with or without a pack.
+        mark_pending(&home, "");
+        assert_eq!(
+            last_launch(&home),
+            Some((String::new(), "start".to_owned()))
+        );
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_step_is_kept_when_no_marker_holds_it() {
+        let home = tmp();
+        mark_pending(&home, "BSL");
+        clear_pending(&home);
+        stage(&home, "loading:renderer");
+        assert_eq!(pending(&home), None);
+        assert_eq!(
+            last_launch(&home),
+            Some(("BSL".to_owned(), "loading:renderer".to_owned()))
+        );
+        assert_eq!(stage_label("loading:renderer"), "while creating the renderer");
         let _ = std::fs::remove_dir_all(home);
     }
 }
