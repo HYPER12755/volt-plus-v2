@@ -527,6 +527,12 @@ impl Game<'_> {
                 let options = Self::options_path();
                 if let Some(home) = options.parent() {
                     horizon_client::shader_guard::mark_pending(home, picked);
+                    // The renderer says which pass it is in while the pack's first frames run:
+                    // that breadcrumb is the only thing that survives a GPU hang.
+                    horizon_client::shader_guard::configure_trace(home);
+                    horizon_client::crash::install_trace_sink(
+                        horizon_client::shader_guard::trace_stage,
+                    );
                 }
             }
             self.pack_ids = None;

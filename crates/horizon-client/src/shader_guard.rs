@@ -116,6 +116,23 @@ pub fn stage(game_home: &Path, stage: &str) {
     let _ = std::fs::write(pending_path(game_home), format!("{pack}\u{1f}{stage}"));
 }
 
+/// The game folder the frame breadcrumb is written into.
+static TRACE_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Names the folder the launch marker lives in, so the render crate's breadcrumb can reach it.
+pub fn configure_trace(game_home: &Path) {
+    let _ = TRACE_HOME.set(game_home.to_path_buf());
+}
+
+/// The sink the render crate calls before each part of a pack's first frames: the pass lands in
+/// the launch marker, which survives a GPU that never finishes the frame and is read by the next
+/// launcher start. A hang leaves *where* it hung, which no log after the fact ever can.
+pub fn trace_stage(mark: &str) {
+    if let Some(home) = TRACE_HOME.get() {
+        stage(home, mark);
+    }
+}
+
 /// The pack finished loading (or fell back): a later crash is not its fault.
 pub fn clear_pending(game_home: &Path) {
     let path = pending_path(game_home);
@@ -234,6 +251,7 @@ pub fn stage_label(stage: &str) -> &'static str {
         "install" => "while installing the pack's pipelines",
         "compat" => "while applying shader compatibility",
         "native" => "while loading Horizon's own pack",
+        mark if mark.starts_with("pack:") => "while drawing the pack's world",
         "volt" => "while loading Volt Shaders",
         _ => "while starting the game with the pack",
     }

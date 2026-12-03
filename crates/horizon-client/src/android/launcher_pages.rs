@@ -527,6 +527,7 @@ pub(super) enum Action {
     ToggleShaderPackGuard,
     ToggleDiscordPresence,
     CloseDiagnosticsSummary,
+    CloseLastRun,
     OpenReportsFolder,
     // Experimental settings actions
     ToggleSuperPerf,
@@ -3400,6 +3401,9 @@ impl Launcher {
         }
         if !self.hide_ui && self.diagnostics_modal_open {
             self.draw_diagnostics_summary_modal(&mut ui, w, h);
+        }
+        if !self.hide_ui && self.last_run_open {
+            self.draw_last_run_modal(&mut ui, w, h);
         }
         if !self.hide_ui {
             self.draw_update_fullscreen_ui(&mut ui, w, h);
@@ -7685,6 +7689,71 @@ impl Launcher {
             &install_label,
             Action::InstallModalProject,
             true,
+        );
+    }
+
+    /// The last run's crash report, in full and on the screen: a snackbar is gone before it can
+    /// be read twice, and after a game that froze the phone this text is the only account of it
+    /// the player can hand over without a cable.
+    fn draw_last_run_modal(&mut self, ui: &mut Ui, w: f32, h: f32) {
+        let Some(lines) = self.last_run.clone() else {
+            self.last_run_open = false;
+            return;
+        };
+        self.targets.clear();
+        self.list_targets.clear();
+        self.list_view = None;
+
+        let modal_t = self.anim.modal_anim.clamp(0.25, 1.0);
+        ui.rounded(
+            0.0,
+            0.0,
+            w,
+            h,
+            0.0,
+            horizon_client::hud::rgba(4, 6, 14, (198.0 * modal_t) as u8),
+        );
+
+        let mw = (w - 28.0).clamp(300.0, 560.0);
+        let line_h = 15.5;
+        let shown: Vec<&String> = lines.iter().take(16).collect();
+        let mh = (92.0 + shown.len() as f32 * line_h).clamp(180.0, (h - 32.0).max(180.0));
+        let mx = (w - mw) * 0.5;
+        let my = (h - mh) * 0.5;
+
+        ui.rounded(mx, my, mw, mh, 12.0, my3_surface());
+        ui.border(mx, my, mw, mh, 12.0, my3_accent());
+        ui.text(
+            Face::SemiBold,
+            16.0,
+            mx + 16.0,
+            my + 13.0,
+            my3_text(),
+            "Last run",
+        );
+        ui.text(
+            Face::Regular,
+            10.5,
+            mx + 16.0,
+            my + 33.0,
+            my3_muted(),
+            "What the game was doing when it ended. Screenshot this to report it.",
+        );
+
+        let mut y = my + 54.0;
+        for line in shown {
+            let fitted = ui.fit_text(Face::Mono, 10.2, line, mw - 32.0);
+            ui.text(Face::Mono, 10.2, mx + 16.0, y, my3_text(), &fitted);
+            y += line_h;
+        }
+
+        button(
+            ui,
+            &mut self.targets,
+            [mx + 16.0, my + mh - 46.0, mw - 32.0, 34.0],
+            "Close",
+            Action::CloseLastRun,
+            false,
         );
     }
 
@@ -12119,6 +12188,9 @@ impl Launcher {
             }
             Some(Action::CloseDiagnosticsSummary) => {
                 self.diagnostics_modal_open = false;
+            }
+            Some(Action::CloseLastRun) => {
+                self.last_run_open = false;
             }
             Some(Action::OpenReportsFolder) => {
                 self.diagnostics_modal_open = false;
