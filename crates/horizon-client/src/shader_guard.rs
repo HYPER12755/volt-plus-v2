@@ -251,8 +251,13 @@ pub fn stage_label(stage: &str) -> &'static str {
         "install" => "while installing the pack's pipelines",
         "compat" => "while applying shader compatibility",
         "native" => "while loading Horizon's own pack",
+        "native:read" => "while reading the pack's shaders",
+        mark if mark.starts_with("native:build") => "while building the pack's GPU pipelines",
+        mark if mark.starts_with("native:") => "while drawing the pack's world",
         mark if mark.starts_with("pack:") => "while drawing the pack's world",
         "volt" => "while loading Volt Shaders",
+        "volt:runtime" => "while building Volt Shaders",
+        mark if mark.starts_with("volt:") => "while drawing Volt Shaders",
         _ => "while starting the game with the pack",
     }
 }

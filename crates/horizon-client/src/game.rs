@@ -19155,6 +19155,11 @@ impl Game<'_> {
         // open, after the key's own effects (`KeyboardHandler.charTyped`).
         self.screen_chars_typed(typed.as_deref());
         if let Err(e) = result {
+            // A frame that failed (a lost device, a surface that would not come back)
+            // ended the run: the launcher keeps the shader-launch marker, so a pack still
+            // inside its first frames is blamed as it is for a process death.
+            #[cfg(target_os = "android")]
+            horizon_client::android_runtime::note_game_ended_badly();
             self.error = Some(e);
             self.exit_on_error(event_loop);
         }
@@ -19163,9 +19168,13 @@ impl Game<'_> {
     pub(super) fn shut_down(&mut self) {
         // A clean shutdown, not a crash: the shader-launch guard must not read the marker
         // left for this launch as one next time. A driver or kernel kill never gets here.
+        // A run a failed frame or a panic ended is not a clean one: its marker stays, so
+        // that a pack still inside its first frames is blamed as it is for a process death.
         #[cfg(target_os = "android")]
-        if let Some(home) = Self::options_path().parent() {
-            horizon_client::shader_guard::clear_pending(home);
+        if !horizon_client::android_runtime::game_ended_badly() {
+            if let Some(home) = Self::options_path().parent() {
+                horizon_client::shader_guard::clear_pending(home);
+            }
         }
         self.pad_close_output();
         if let Err(e) = self.save_for_exit() {
@@ -22281,21 +22290,33 @@ impl ApplicationHandler for App {
         }
         #[cfg(target_os = "android")]
         {
+            // Let the GPU finish what it has, but never for ever: a GPU that hangs on a
+            // frame (a pack's first draw, say) would hold the exit here, Android would kill
+            // a process that stops answering, and the launcher would never come back. Two
+            // seconds is long enough for a frame that is still going; a lost device has
+            // nothing to wait for.
+            let drain = |renderer: &mut horizon_client::gfx::Renderer| {
+                renderer.suspend_surface();
+                if renderer.device_lost() {
+                    return;
+                }
+                let _ = renderer.device.poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(Duration::from_secs(2)),
+                });
+            };
             match self {
                 App::Ready(game) => {
                     if let Some(renderer) = &mut game.host.renderer {
-                        renderer.suspend_surface();
-                        let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+                        drain(renderer);
                     }
                 }
                 App::Loading(loading) => {
                     if let Some(renderer) = &mut loading.renderer {
-                        renderer.suspend_surface();
-                        let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+                        drain(renderer);
                     }
                     if let Some(renderer) = &mut loading.prepared_renderer {
-                        renderer.suspend_surface();
-                        let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+                        drain(renderer);
                     }
                 }
             }

@@ -5915,6 +5915,19 @@ impl Renderer {
         self.pack_atlas = None;
         self.invalidate_menu_blur();
     }
+    /// Whether one of Horizon's own packs is within the first frames the renderer leaves
+    /// breadcrumbs for (`NativePack::frames`): the ends of a frame are marked only then, so
+    /// that a title screen running before the first world frame writes nothing.
+    fn tracing_native_pack(&self) -> bool {
+        self.native
+            .as_ref()
+            .is_some_and(|native| (1..=3).contains(&native.frames))
+    }
+    /// Whether the device's loss callback has fired. A surface reconfigure alone cannot
+    /// restore resources belonging to a lost device, and nothing is left to wait for on it.
+    pub fn device_lost(&self) -> bool {
+        self.device_lost.load(std::sync::atomic::Ordering::Relaxed)
+    }
     /// Runs the sky, material and post stages of one of Horizon's own shader packs from now
     /// on (`None`: no pack), with its options' values; replaces a `shaders/` pack. Returns the
     /// stages' labels; on an error the pack that ran keeps running.
@@ -5930,6 +5943,7 @@ impl Renderer {
     ) -> std::result::Result<Vec<String>, String> {
         let Some((report, constants, sprite_tags, sprite_materials, lights)) = pack else {
             self.native = None;
+            crate::crash::trace_window(false);
             return Ok(Vec::new());
         };
         let terrain = native_material::TerrainShape {
@@ -5947,14 +5961,26 @@ impl Renderer {
             weather_groups: [&self.weather.entity_layout, &self.weather.time_layout],
             pbr: self.pbr_maps.as_ref(),
         };
-        let (pack, labels) = native_pack::NativePack::new(
+        // The renderer says which stage it is building and, below, which pass of the pack's
+        // first frames it is in: that breadcrumb is the only thing that survives a GPU that
+        // never finishes a build or a frame (`PackPost::run` does the same for a `shaders/`
+        // pack). The window closes with those frames, or here if nothing of the pack runs.
+        crate::crash::trace_window(true);
+        let (pack, labels) = match native_pack::NativePack::new(
             &self.device,
             &self.queue,
             &terrain,
             report,
             &constants,
             lights,
-        )?;
+        ) {
+            Ok(built) => built,
+            Err(error) => {
+                // Nothing of the pack draws: no first frames to leave breadcrumbs for.
+                crate::crash::trace_window(false);
+                return Err(error);
+            }
+        };
         self.native = pack.draws().then_some(pack);
         if let Some(native) = &self.native {
             native
@@ -5962,6 +5988,8 @@ impl Renderer {
                 .write_layer_kinds(&self.queue, &self.native_layer_kinds);
             self.pack_post = None;
             self.pack_atlas = None;
+        } else {
+            crate::crash::trace_window(false);
         }
         Ok(labels)
     }
@@ -8002,6 +8030,13 @@ impl Renderer {
         if !frame.title
             && let Some(native) = &mut self.native
         {
+            // The renderer says which pass it is in while the pack's first frames run: that
+            // breadcrumb is the only thing that survives a GPU that never finishes a frame
+            // (`PackPost::run` does the same for a `shaders/` pack).
+            let traced = native.frames < 3;
+            native.frames = native.frames.saturating_add(1);
+            crate::crash::trace_window(traced);
+            crate::crash::trace("native:frame");
             let size = self
                 .world_post
                 .size()
@@ -8033,6 +8068,7 @@ impl Renderer {
             && let Some(native) = &self.native
             && let Some(shadow) = &native.shadow
         {
+            crate::crash::trace("native:shadow");
             let mut pass = native
                 .frame
                 .shadow_map
@@ -8105,6 +8141,7 @@ impl Renderer {
             && let Some(native) = &mut self.native
             && let Some(sky) = &native.sky
         {
+            crate::crash::trace("native:sky");
             if let Some(t) = &mut native.timing {
                 let format = self.config.format.remove_srgb_suffix();
                 t.mark(&self.device, &mut encoder, (world_view, format));
@@ -8265,6 +8302,7 @@ impl Renderer {
             && native.material.is_some()
             && !frame.title
         {
+            crate::crash::trace("native:opaque");
             let color = scaled.as_ref().map(|(c, _)| c.texture());
             if !native
                 .frame
@@ -8297,6 +8335,9 @@ impl Renderer {
                 pass.set_bind_group(horizon_shader_api::stages::GROUP, group, &[]);
             }
         };
+        if material.is_some() {
+            crate::crash::trace("native:material");
+        }
         {
             let attachments = [Some(wgpu::RenderPassColorAttachment {
                 view: world_view,
@@ -9139,6 +9180,7 @@ impl Renderer {
             && let Some(native) = &mut self.native
             && let Some(post) = &mut native.post
         {
+            crate::crash::trace("native:post");
             let size = self.world_post.size().unwrap_or([1, 1]);
             let history_reset = native.frame.take_history_reset();
             if !post.run(
@@ -9462,6 +9504,9 @@ impl Renderer {
             startup_step(format_args!("submitting the first frame"));
             self.first_frame = FirstFrame::Drawn;
         }
+        if self.tracing_native_pack() {
+            crate::crash::trace("native:submit");
+        }
         let submission = crate::spans::time("submit", || self.queue.submit([commands]));
         #[cfg(target_os = "android")]
         // Reused devices start with FirstFrame::Drawn too; their new renderer
@@ -9542,6 +9587,9 @@ impl Renderer {
             #[cfg(target_os = "android")]
             self.in_flight.push_back(submission);
             self.queue.present(surface_frame);
+            if self.tracing_native_pack() {
+                crate::crash::trace("native:present");
+            }
             // The recorder's frame goes to MediaCodec once the work is queued.
             #[cfg(target_os = "android")]
             if let Some(record) = record_frame {
@@ -9572,6 +9620,11 @@ impl Renderer {
         self.last_wait += present.elapsed();
         self.last_encode = started.elapsed().saturating_sub(self.last_wait);
         let _ = self.started;
+        if self.tracing_native_pack() {
+            // The frame's GPU work was handed over and waited for: anything that hangs after
+            // this is not a pass of the pack.
+            crate::crash::trace("native:final");
+        }
         self.visible = visible;
         self.visible_lods = visible_lods;
         self.shadow_visible = shadow_visible;

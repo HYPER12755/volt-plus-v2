@@ -208,6 +208,21 @@ pub fn take_launcher_return() -> bool {
     RETURN_TO_LAUNCHER.swap(false, Ordering::AcqRel)
 }
 
+/// The game ended with an error (or a panic the launcher caught), not with the player
+/// leaving: its run did not return normally, so the launcher keeps a shader-launch marker
+/// instead of clearing it, and a pack still inside its first frames is blamed as it is for
+/// a process the driver killed.
+static GAME_ENDED_BADLY: AtomicBool = AtomicBool::new(false);
+pub fn note_game_ended_badly() {
+    GAME_ENDED_BADLY.store(true, Ordering::Release);
+}
+pub fn game_ended_badly() -> bool {
+    GAME_ENDED_BADLY.load(Ordering::Acquire)
+}
+pub fn take_game_ended_badly() -> bool {
+    GAME_ENDED_BADLY.swap(false, Ordering::AcqRel)
+}
+
 static RECORD_FRAME_HOOK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 pub fn install_record_frame_hook(hook: fn()) {
     let _ = RECORD_FRAME_HOOK.set(hook);

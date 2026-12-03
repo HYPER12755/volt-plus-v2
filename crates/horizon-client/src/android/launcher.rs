@@ -1079,6 +1079,9 @@ impl Launcher {
             Err(_) => {
                 let msg = "Game stopped unexpectedly (recovered safely). If Play closed on Vulkan, switch Renderer to OpenGL in Settings > Video.".to_owned();
                 log::error!("Horizon: {msg}");
+                // A panic is not a clean return: a shader pack still inside its first
+                // frames stays blamed for it (`restore_launcher`).
+                horizon_client::android_runtime::note_game_ended_badly();
                 horizon_client::android_runtime::return_to_launcher();
                 self.restore_launcher(events);
                 self.fail(msg);
@@ -1097,9 +1100,34 @@ impl Launcher {
             }));
         }
         self.invalidate_settings_cache();
-        // The game returned normally (or recovered from a panic), so a pending
-        // shader-launch marker no longer means a crash: do not turn the pack off.
-        horizon_client::shader_guard::clear_pending(&self.catalog.config.game_home(&self.home));
+        // The game returned normally, so a pending shader-launch marker no longer means a
+        // crash: do not turn the pack off. A run that ended with an error or a panic did
+        // not return normally: its marker stays, and the next start turns the pack off and
+        // says where it stopped, as it does for a process the driver killed.
+        let shader_home = self.catalog.config.game_home(&self.home);
+        if horizon_client::android_runtime::take_game_ended_badly() {
+            if let Some((pack, stage)) = horizon_client::shader_guard::pending(&shader_home) {
+                // Blocked now, so that pressing Play again in this session does not repeat
+                // it; the marker is left for the next start, which puts the report on the
+                // clipboard and the screen.
+                let guarded = self.catalog.config.shader_pack_guard;
+                if guarded {
+                    horizon_client::shader_guard::block(&shader_home, &pack);
+                }
+                self.catalog.status = format!(
+                    "The game stopped {} with shader pack '{pack}'. Its report is on your clipboard at the next start{}.",
+                    horizon_client::shader_guard::stage_label(&stage),
+                    if guarded {
+                        ", and the pack stays off until you pick it again"
+                    } else {
+                        ""
+                    }
+                )
+                .into();
+            }
+        } else {
+            horizon_client::shader_guard::clear_pending(&shader_home);
+        }
         self.wardrobe.preview();
         crate::game::android_reset_bundled_mods();
         crate::document_store::set_game_active(false);

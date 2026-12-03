@@ -177,6 +177,17 @@ static PENDING_SHADER_JOB: std::sync::Mutex<Option<PendingShaderJob>> = std::syn
 static SHADER_JOB_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static SHADER_GPU_BUILD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The stages `note_shader_stage` names, and the one it wrote last (`u8::MAX`: none yet).
+/// A stage is written when it is reached, not on every frame that is in it, so that the
+/// renderer's breadcrumb (the pass of the pack's first frames it is in) stays on disk.
+static NOTED_STAGES: [&str; 6] = ["compile", "pipelines", "install", "compat", "volt", "native"];
+static LAST_NOTED_STAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+
+/// Forgets the stage noted last: the next one is written again (a new pick is a new launch).
+fn forget_noted_shader_stage() {
+    LAST_NOTED_STAGE.store(u8::MAX, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn pending_shader_pack_status() -> Option<String> {
     let slot = PENDING_SHADER_JOB.lock().ok()?;
     let job = slot.as_ref()?;
@@ -378,6 +389,17 @@ impl Game<'_> {
     /// Records how far the launch got, so a process death still leaves the launcher
     /// a stage to report (and the player a hint about what happened).
     fn note_shader_stage(&self, stage: &str) {
+        // `shader_pack_inputs` asks for the same stage every frame: writing it again would
+        // overwrite the renderer's breadcrumb (which pass of the pack's first frames it is
+        // in), the one thing left on disk when a driver takes the process down while the
+        // game keeps running. So a stage is written once, when it is reached.
+        if let Some(index) = NOTED_STAGES.iter().position(|known| *known == stage) {
+            if LAST_NOTED_STAGE.swap(index as u8, std::sync::atomic::Ordering::Relaxed)
+                == index as u8
+            {
+                return;
+            }
+        }
         if let Some(home) = Self::options_path().parent() {
             horizon_client::shader_guard::stage(home, stage);
         }
@@ -451,6 +473,11 @@ impl Game<'_> {
         self.pack_ids = None;
         if let Some(renderer) = &mut self.renderer {
             renderer.set_shader_pack(dimension, None, &[]);
+            // `set_shader_pack` only replaces a pack of the `shaders/` kind: one of
+            // Horizon's own packs that ran until now (compatibility turned on while the
+            // game was in the background, say) is dropped here, so that no pack pipeline
+            // runs in a fallback.
+            let _ = renderer.set_native_shader_pack(None);
         }
         self.native_shaders.fallback_dim = Some(dimension);
         self.native_shaders.fallback_name = Some(name.to_owned());
@@ -535,6 +562,9 @@ impl Game<'_> {
                     );
                 }
             }
+            // A new marker starts without a stage, so the first one this launch reaches is
+            // written again.
+            forget_noted_shader_stage();
             self.pack_ids = None;
             clear_pending_shader_job();
             if let Some(renderer) = &mut self.renderer {
