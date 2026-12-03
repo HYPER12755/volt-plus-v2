@@ -650,6 +650,18 @@ impl Launcher {
         // A shader pack that killed the previous game start is turned off here instead
         // of being launched again: a shader pack must never be able to close the game.
         let shader_home = catalog.config.game_home(&home);
+        // A run that ended badly leaves the report on the clipboard even when no pack took the
+        // blame: the marker only survives a death inside the pack's own loading, and the rest of
+        // the ways a run can end are worth the same text.
+        if let Some((pack, stage)) = horizon_client::shader_guard::pending(&shader_home)
+            && crate::diagnostics::previous_unclean(&home)
+            && !horizon_client::shader_guard::is_blocked(&shader_home, &pack)
+        {
+            let report = horizon_client::shader_guard::crash_report(&home, &pack, &stage);
+            use horizon_client::clipboard::Clipboard;
+            let mut board = horizon_client::clipboard::SystemClipboard::default();
+            board.set(&report);
+        }
         if let Some((pack, stage)) = horizon_client::shader_guard::take_pending(&shader_home) {
             // Android's own account of the death, when it left one: a native crash in the
             // driver and an ANR look the same on the screen and are not the same bug.
