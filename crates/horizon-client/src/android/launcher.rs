@@ -658,8 +658,8 @@ impl Launcher {
             && !horizon_client::shader_guard::is_blocked(&shader_home, &pack)
         {
             let report = format!(
-                "renderer: {:?}\n{}",
-                catalog.config.renderer,
+                "renderer: {}\n{}",
+                catalog.config.renderer.label(),
                 horizon_client::shader_guard::crash_report(&home, &pack, &stage)
             );
             use horizon_client::clipboard::Clipboard;
@@ -682,8 +682,8 @@ impl Launcher {
             // The backend belongs in the report: the same pack can die on OpenGL ES and run on
             // Vulkan, and that is the first thing to know.
             let report = format!(
-                "renderer: {:?}\n{}",
-                catalog.config.renderer,
+                "renderer: {}\n{}",
+                catalog.config.renderer.label(),
                 horizon_client::shader_guard::crash_report(&home, &pack, &stage)
             );
             {
