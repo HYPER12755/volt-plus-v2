@@ -73,7 +73,8 @@ pub(super) struct StartupMenu {
     pub perf: horizon_client::telemetry::Session,
     /// The touch that began on the loading picture's "Nexora: ON" pill: the
     /// rest of that touch is swallowed, so it cannot land on a hidden button.
-    pill_touch: Option<winit::event::TouchId>,
+    /// The finger's id, as winit's `Touch::id` gives it.
+    pill_touch: Option<u64>,
 }
 
 impl StartupMenu {
