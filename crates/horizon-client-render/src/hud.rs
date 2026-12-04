@@ -175,6 +175,36 @@ const BLOOD_RED: &[&str] = &[
     "item/netherite_hoe",
     "entity/equipment/humanoid/netherite",
     "entity/equipment/humanoid_leggings/netherite",
+    // The elytra and the end crystal, in the same theme.
+    "item/elytra",
+    "item/elytra_broken",
+    "entity/equipment/wings/elytra",
+    "item/end_crystal",
+    "entity/end_crystal/end_crystal",
+    "entity/end_crystal/end_crystal_beam",
+];
+
+/// The sprites the game ships itself, as PNGs under `assets/horizon/`: the
+/// apple, the golden apple, the enchanted golden apple (which vanilla draws
+/// with the golden apple's sprite) and the golden carrot. Each replaces the
+/// texture of the same name, or is added to the atlas when it has none.
+const BUILT_IN_SPRITES: &[(&str, &[u8])] = &[
+    (
+        "item/apple",
+        include_bytes!("../assets/horizon/item/apple.png"),
+    ),
+    (
+        "item/golden_apple",
+        include_bytes!("../assets/horizon/item/golden_apple.png"),
+    ),
+    (
+        "item/golden_carrot",
+        include_bytes!("../assets/horizon/item/golden_carrot.png"),
+    ),
+    (
+        "horizon/enchanted_golden_apple",
+        include_bytes!("../assets/horizon/item/enchanted_golden_apple.png"),
+    ),
 ];
 
 /// Paints a sprite blood red, in place: its texture stays what it is (every
@@ -939,10 +969,21 @@ impl HudAtlas {
         {
             edition.3 = pixels;
         }
-        // Built in: netherite's armour and tools are blood red, for everyone.
+        // Built in: netherite's armour and tools, the elytra and the end
+        // crystal are blood red, for everyone.
         for image in &mut images {
             if BLOOD_RED.contains(&image.0.as_str()) {
                 blood_red(&mut image.3);
+            }
+        }
+        // Built in: the game's own food sprites.
+        for (name, png) in BUILT_IN_SPRITES {
+            let Ok((w, h, pixels)) = decode_bytes(png) else {
+                continue;
+            };
+            match images.iter_mut().find(|i| i.0 == *name) {
+                Some(image) => (image.1, image.2, image.3) = (w, h, pixels),
+                None => images.push(((*name).to_owned(), w, h, pixels)),
             }
         }
         #[cfg(target_os = "android")]

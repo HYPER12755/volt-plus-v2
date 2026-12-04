@@ -2141,6 +2141,10 @@ struct Game<'a> {
     rest_loader: Option<WorldRestLoader>,
     pending_entry: Option<PendingWorldEntry>,
     world_loader: Option<world_loading::WorldLoader>,
+    /// When the screen over the world being opened first drew (Nexora's
+    /// loading picture): its bar creeps up from there while nothing reports
+    /// a progress of its own.
+    join_screen_at: Option<Instant>,
     /// `DebugEntryChunkGeneration`'s `lastPos` and `result`: F3's `Density` line is sampled
     /// again only when the feet block (or the dimension) changes.
     debug_density: RefCell<debug_keys::DensityCache>,
@@ -6893,6 +6897,15 @@ impl Game<'_> {
         }
         if self.remote.is_some() {
             self.tick_remote()?;
+            // LevelLoadingScreen.tick: `RemotePlayer` too.
+            self.loading_progress = if self.remote_loading() {
+                horizon_client::level_loading::smooth(
+                    self.loading_progress,
+                    self.level_load_progress(),
+                )
+            } else {
+                0.0
+            };
             return Ok(());
         }
         // LevelLoadingScreen.tick.
@@ -8203,6 +8216,14 @@ impl Game<'_> {
             for found in title.lan_found_narrations((w, h)) {
                 self.say_system_queued(&found);
             }
+        }
+        if self.pending_entry.is_some()
+            || self.world_loader.is_some()
+            || self.integrated_starting.is_some()
+        {
+            // A world is joining: the join screen, never the title screen.
+            self.join_screen(&mut batch, None);
+            return batch;
         }
         if self.title.is_some() {
             // TitleScreen.extractRenderState, then ToastManager over it: vanilla
@@ -11761,6 +11782,9 @@ impl Game<'_> {
             return Ok(());
         }
         world_loading::world_data_used();
+        // From here on the window shows the join screen, not the title the
+        // world was picked on.
+        self.present_join_frame();
         if self.defer_world_entry(PendingWorldEntry::Local {
             folder: folder.to_owned(),
             name: name.map(str::to_owned),
@@ -13717,6 +13741,8 @@ impl Game<'_> {
                 {
                     ItemPose::Stab
                 }
+                // Built in: the mace is a hammer, and swings like one.
+                "minecraft:mace" => ItemPose::Smash,
                 _ => ItemPose::Swing,
             };
             let mut m = to_world
@@ -14912,10 +14938,69 @@ impl Game<'_> {
             scaled: false,
         });
     }
+    /// The screen over a world that is opening, in place of the old title
+    /// screen and the level loading screens: Nexora's loading picture with
+    /// the bar at `progress`, or creeping up from the time the world began
+    /// to open while nothing reports a progress of its own; without Nexora,
+    /// the level loading screen.
+    fn join_screen(&mut self, batch: &mut HudBatch, progress: Option<f32>) {
+        if horizon_client::nexora::enabled() && horizon_client::nexora::loading::available() {
+            let at = *self.join_screen_at.get_or_insert_with(Instant::now);
+            let crept = 0.06 + 0.86 * (1.0 - (-at.elapsed().as_secs_f32() / 7.0).exp());
+            let fraction = progress.map_or(crept, |p| p.clamp(0.0, 1.0));
+            horizon_client::nexora::loading::draw_join(batch, &self.gui.atlas, fraction);
+        } else if let Some(loader) = &self.rest_loader {
+            horizon_client::level_loading::draw_progress(
+                batch,
+                &self.gui.atlas,
+                loader.progress.line(),
+                loader.progress.fraction(),
+            );
+        } else {
+            horizon_client::level_loading::draw_progress(
+                batch,
+                &self.gui.atlas,
+                &horizon_client::lang::get_or("horizon.loading.opening_world", "Opening world"),
+                progress.unwrap_or(0.0),
+            );
+        }
+    }
+    /// The join screen as a frame of its own, or `None` without a renderer.
+    fn join_loading_hud(&mut self, size: [u32; 2], progress: Option<f32>) -> Option<HudBatch> {
+        let mut hud = HudBatch::new(size);
+        self.join_screen(&mut hud, progress);
+        Some(hud)
+    }
+    /// Presents the join screen at once, before the work that opens a world
+    /// blocks the loop (`join_world_rest`, the world's own loader): the old
+    /// title screen must not be what stays in the window while the world
+    /// joins.
+    pub(super) fn present_join_frame(&mut self) {
+        let Some(size) = self
+            .renderer
+            .as_ref()
+            .map(|r| [r.config.width, r.config.height])
+        else {
+            return;
+        };
+        let Some(hud) = self.join_loading_hud(size, None) else {
+            return;
+        };
+        if let Some(renderer) = &mut self.renderer {
+            let _ = renderer.render(&loading_frame(&hud));
+        }
+    }
+
     fn render(&mut self) -> Result<bool> {
         #[cfg(target_os = "android")]
         if self.renderer.as_ref().is_some_and(|r| r.suspended) {
             return Ok(false);
+        }
+        if self.integrated_starting.is_none()
+            && self.world_loader.is_none()
+            && self.pending_entry.is_none()
+        {
+            self.join_screen_at = None;
         }
         #[cfg(target_os = "android")]
         let device_preferences = crate::device_runtime::preferences();
@@ -14939,6 +15024,16 @@ impl Game<'_> {
             horizon_client::widgets::begin_screen(|| {
                 screen_info::level_loading(progress, &screen_info::tr)
             });
+            let size = self
+                .renderer
+                .as_ref()
+                .map(|r| [r.config.width, r.config.height]);
+            if let Some(size) = size
+                && let Some(hud) = self.join_loading_hud(size, progress)
+                && let Some(renderer) = &mut self.renderer
+            {
+                return renderer.render(&loading_frame(&hud));
+            }
             if let Some(renderer) = &mut self.renderer {
                 let mut hud = HudBatch::new([renderer.config.width, renderer.config.height]);
                 let (w, h) = (hud.width, hud.height);
@@ -14970,6 +15065,18 @@ impl Game<'_> {
                 return renderer.render(&loading_frame(&hud));
             }
             return Ok(false);
+        }
+        if self.world_loader.is_some() {
+            let size = self
+                .renderer
+                .as_ref()
+                .map(|r| [r.config.width, r.config.height]);
+            if let Some(size) = size
+                && let Some(hud) = self.join_loading_hud(size, None)
+                && let Some(renderer) = &mut self.renderer
+            {
+                return renderer.render(&loading_frame(&hud));
+            }
         }
         if let Some(loader) = &self.world_loader {
             // The world opens before its LevelLoadingScreen has progress;
@@ -15020,17 +15127,20 @@ impl Game<'_> {
             return Ok(false);
         }
         if self.pending_entry.is_some() {
-            if let (Some(renderer), Some(loader)) = (&mut self.renderer, &self.rest_loader) {
-                horizon_client::widgets::begin_screen(|| {
-                    screen_info::level_loading(Some(loader.progress.fraction()), &screen_info::tr)
-                });
-                let mut hud = HudBatch::new([renderer.config.width, renderer.config.height]);
-                horizon_client::level_loading::draw_progress(
-                    &mut hud,
-                    &self.gui.atlas,
-                    loader.progress.line(),
-                    loader.progress.fraction(),
-                );
+            // The world is opening: the join screen covers the frame, and
+            // never leaves the title screen standing in the window.
+            let fraction = self.rest_loader.as_ref().map(|l| l.progress.fraction());
+            horizon_client::widgets::begin_screen(|| {
+                screen_info::level_loading(fraction, &screen_info::tr)
+            });
+            let size = self
+                .renderer
+                .as_ref()
+                .map(|r| [r.config.width, r.config.height]);
+            if let Some(size) = size
+                && let Some(hud) = self.join_loading_hud(size, fraction)
+                && let Some(renderer) = &mut self.renderer
+            {
                 return renderer.render(&loading_frame(&hud));
             }
             return Ok(false);
@@ -19428,6 +19538,7 @@ impl<'a> Game<'a> {
             rest_loader: None,
             pending_entry: None,
             world_loader: None,
+            join_screen_at: None,
             debug_density: RefCell::default(),
             pending_pack_reload: false,
             pack_folder: None,
@@ -22246,6 +22357,9 @@ impl Loading {
         let game_ms = game_at.elapsed().as_millis();
         game.window = Some(window);
         game.renderer = Some(renderer);
+        // The world renderer is its own: Nexora's loading picture goes up to
+        // it again when a world opens on it.
+        horizon_client::nexora::loading::reset_upload();
         game.world_renderer_ready = true;
         game.fullscreen = self.fullscreen;
         game.panorama_rotation = self.panorama_rotation;

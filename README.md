@@ -79,7 +79,9 @@
 - 🎮 **Touch controls**: four control styles including MCPE Bedrock, dynamic floating joystick, the Volt+ Control Hub and a full on-screen layout editor with opacity and sizing.
 - 🎬 **Screen recorder**: 240p–1440p × 30–165 FPS, microphone / in-game / no audio, raw gameplay (HUD hidden) or with controls, straight into `Movies/VoltPlus`.
 - 🌐 **Java multiplayer**: direct connections to Java Edition servers and LAN worlds, online or offline mode.
-- 🩸 **Netherite, built in**: netherite armour and tools are blood red with their texture kept, the enchantment glint is crimson instead of purple, and the netherite sword burns with red fire — for everyone, no pack to install.
+- 🩸 **Netherite, built in**: netherite armour and tools are blood red with their texture kept, the enchantment glint is crimson instead of purple, the netherite sword and axe burn with deep red fire on the blade, and every worn netherite piece carries a pair of flame wings behind it — for everyone, no pack to install.
+- 🍎 **Built-in item art**: the apple, golden apple, enchanted golden apple (its own crystal sprite, where vanilla reuses the golden apple's) and golden carrot, and the mace as a 3D red hammer with its own overhead swing.
+- 🔇 **No particles**: the particle engine is off, so nothing spawns or draws anywhere.
 
 ---
 
@@ -157,6 +159,11 @@ keep the title's video behind them and its crystal-red buttons; a world's menus
 do not. The loading picture carries a small **Nexora: ON** switch in its
 top-right corner: tapping it turns Nexora off for that run, and the game
 carries on with the normal loading screen and title.
+
+While a world is joining — from the moment it is picked until the player is in
+it — the loading picture covers the window in place of the title screen and the
+level loading screens, and it is presented before the work that opens the world
+blocks the loop, so the title never stays on screen mid-join.
 
 To regenerate the assets from the original videos, install Python 3 and ffmpeg,
 then run:

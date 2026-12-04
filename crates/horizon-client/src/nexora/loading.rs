@@ -60,6 +60,19 @@ pub fn reset_upload() {
 
 /// Draws the screen over the whole window with the bar at `fraction`.
 pub fn draw(batch: &mut HudBatch, atlas: &HudAtlas, fraction: f32) {
+    draw_screen(batch, atlas, fraction, true);
+}
+
+/// The same screen while a world is opening, in place of the level loading
+/// screens: the bar follows `fraction` from the start, and the switch is not
+/// there (the run's Nexora was chosen on the loading screen already).
+pub fn draw_join(batch: &mut HudBatch, atlas: &HudAtlas, fraction: f32) {
+    draw_screen(batch, atlas, fraction, false);
+}
+
+/// `remember` keeps the bar from going back, as the first loading screen's
+/// does; the switch is drawn with it.
+fn draw_screen(batch: &mut HudBatch, atlas: &HudAtlas, fraction: f32, remember: bool) {
     let (w, h) = (batch.width, batch.height);
     batch.fill(atlas, 0.0, 0.0, w, h, rgba(0, 0, 0, 255));
     let Some(picture) = with(|s| {
@@ -108,8 +121,14 @@ pub fn draw(batch: &mut HudBatch, atlas: &HudAtlas, fraction: f32) {
     batch.blend_since(start, Blend::Video);
     // The bar, where the picture's was.
     let Some((bar, label, shown)) = with(|s| {
-        let shown = fraction.clamp(0.0, 1.0).max(s.shown.get());
-        s.shown.set(shown);
+        let fraction = fraction.clamp(0.0, 1.0);
+        let shown = if remember {
+            let shown = fraction.max(s.shown.get());
+            s.shown.set(shown);
+            shown
+        } else {
+            fraction
+        };
         (s.bar, s.label, shown)
     }) else {
         return;
@@ -143,7 +162,9 @@ pub fn draw(batch: &mut HudBatch, atlas: &HudAtlas, fraction: f32) {
     ];
     let tw = HudBatch::text_width(atlas, &text);
     batch.text(atlas, &text, lx + (lw - tw) / 2.0, ly + (lh - 9.0) / 2.0, rgba(255, 70, 70, 255), true);
-    draw_pill(batch, atlas);
+    if remember {
+        draw_pill(batch, atlas);
+    }
 }
 
 /// The "Nexora: ON" switch on the loading picture, top right: tapping it

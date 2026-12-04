@@ -741,6 +741,9 @@ impl Game<'_> {
         lan: bool,
     ) -> Result<()> {
         super::world_loading::preload_server_loot(&self.options.resources);
+        // From here on the window shows the join screen, not the title the
+        // server was picked on.
+        self.present_join_frame();
         if self.defer_world_entry(super::PendingWorldEntry::Server {
             address: address.to_owned(),
             name: name.to_owned(),
@@ -9611,6 +9614,19 @@ impl Game<'_> {
             return false;
         }
         let (w, h) = (batch.width, batch.height);
+        // Built in: while a world is joining, the old title screen does not
+        // show behind the connecting screens; Nexora's loading picture does.
+        // A portal or a respawn into another dimension is not a join, and
+        // keeps its own screen.
+        if horizon_client::nexora::enabled()
+            && horizon_client::nexora::loading::available()
+            && r.reconfiguring.is_none()
+            && r.level_load.reason == horizon_client::level_loading::Reason::Other
+        {
+            let progress = (r.joined || loading).then_some(self.loading_progress);
+            horizon_client::nexora::loading::draw_join(batch, &self.gui.atlas, progress.unwrap_or(0.3));
+            return true;
+        }
         if let Some(since) = r.reconfiguring {
             // ServerReconfigScreen narrates its title.
             horizon_client::widgets::begin_screen(|| {

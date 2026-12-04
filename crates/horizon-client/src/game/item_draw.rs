@@ -322,22 +322,26 @@ impl Game<'_> {
             self.glint_frame.speed,
             self.glint_frame.alpha,
         );
-        if &*stack.item == "minecraft:netherite_sword" {
-            self.draw_sword_fire(batch, x, y);
-        }
+        // Built in: the netherite sword and axe burn in the hand, and on
+        // their icons.
+        let tongues = match &*stack.item {
+            "minecraft:netherite_sword" => [(6.0, 10.5), (8.4, 8.1), (10.8, 5.7)],
+            "minecraft:netherite_axe" => [(7.2, 8.4), (9.0, 6.6), (10.4, 4.4)],
+            _ => return,
+        };
+        self.draw_item_fire(batch, x, y, tongues);
     }
-    /// The crimson fire over the netherite sword's icon (built in): three
-    /// tongues of vanilla's animated fire along the blade, burning upward and
-    /// drawn additively, each a different part of the fire and each licking
-    /// to its own height.
-    fn draw_sword_fire(&self, batch: &mut HudBatch, x: f32, y: f32) {
+    /// The crimson fire over a burning item's icon (built in): three tongues
+    /// of vanilla's animated fire along `tongues` (points of the 16 x 16
+    /// icon), burning upward and drawn additively, each a different part of
+    /// the fire and each licking to its own height.
+    fn draw_item_fire(&self, batch: &mut HudBatch, x: f32, y: f32, tongues: [(f32, f32); 3]) {
         let Some(fire) = self.gui.atlas.sprites.get("block/fire_0").copied() else {
             return;
         };
         let t = self.glint_frame.millis / 1000.0;
         let start = batch.vertices.len();
-        // Points along the blade of the 16 x 16 icon, hilt to tip.
-        for (k, (bx, by)) in [(6.0, 10.5), (8.4, 8.1), (10.8, 5.7)].into_iter().enumerate() {
+        for (k, (bx, by)) in tongues.into_iter().enumerate() {
             let k = k as f32;
             let flick = 0.5 * (t * 11.0 + k * 1.9).sin() + 0.5 * (t * 17.3 + k * 3.1).sin();
             let (w, h) = (5.0, 5.5 + 1.5 * flick);
@@ -351,7 +355,7 @@ impl Game<'_> {
                 w,
                 h,
                 part,
-                rgba(204, 33, 25, 255),
+                rgba(176, 18, 22, 255),
             );
         }
         batch.blend_since(start, Blend::Additive);
