@@ -22245,10 +22245,12 @@ impl ApplicationHandler for App {
             Failed(Box<dyn std::error::Error>),
         }
         #[cfg(target_os = "android")]
-        if matches!(self, App::Loading(loading) if loading.renderer.as_ref().is_some_and(|r| r.suspended))
+        if matches!(self, App::Loading(loading) if loading.renderer.as_ref().is_some_and(|r| r.suspended && !r.surface_retry_pending()))
         {
             // A ready worker must not recreate a surface while Android owns
-            // no native window. Its messages stay queued until resumed.
+            // no native window. Its messages stay queued until resumed. A
+            // window the driver only refused a surface for is not that: it is
+            // still being asked for.
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
         }

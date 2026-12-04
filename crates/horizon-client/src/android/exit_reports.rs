@@ -219,15 +219,25 @@ pub fn install(home: &Path) {
     let dir = home.join("performance");
     let old = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        // Panic hooks may run immediately before abort: do not depend on the async writer.
-        if let Ok(mut file) = std::fs::File::create(dir.join("last-rust-panic.txt")) {
-            let _ = write!(
-                file,
-                "panic_timestamp_ms: {}\n{info}\n{}",
-                crate::diagnostics::timestamp(),
-                std::backtrace::Backtrace::force_capture()
-            );
-            let _ = file.sync_all();
+        // A panic the renderer caught and recovered from (`crash::contain`) is
+        // not the run's end: it belongs in the log, not in the next start's
+        // report.
+        if !horizon_client_render::crash::is_contained() {
+            // Panic hooks may run immediately before abort: do not depend on the async writer.
+            let last = dir.join("last-rust-panic.txt");
+            // A second panic must not hide the first one: the panic before this
+            // one is kept beside it, and the report shows both. (The game
+            // stopping is what made the launcher panic when it reopened.)
+            let _ = std::fs::rename(&last, dir.join("previous-rust-panic.txt"));
+            if let Ok(mut file) = std::fs::File::create(&last) {
+                let _ = write!(
+                    file,
+                    "panic_timestamp_ms: {}\n{info}\n{}",
+                    crate::diagnostics::timestamp(),
+                    std::backtrace::Backtrace::force_capture()
+                );
+                let _ = file.sync_all();
+            }
         }
         old(info);
     }));

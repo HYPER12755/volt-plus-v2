@@ -296,6 +296,15 @@ pub fn crash_report(home: &Path, pack: &str, stage: &str) -> String {
         out.push_str(&first.join("\n"));
         out.push('\n');
     }
+    // The panic before the last one, when there were two: the last is often
+    // only what happened on the way out (the launcher reopening its window),
+    // and the first is why the run ended.
+    if let Ok(text) = std::fs::read_to_string(home.join("performance/previous-rust-panic.txt")) {
+        let first: Vec<&str> = text.lines().take(6).collect();
+        out.push_str("rust panic before that one:\n");
+        out.push_str(&first.join("\n"));
+        out.push('\n');
+    }
     if let Ok(text) = std::fs::read_to_string(home.join("performance/previous-run.log")) {
         let interesting: Vec<&str> = text
             .lines()
@@ -346,6 +355,11 @@ pub fn stage_label(stage: &str) -> &'static str {
         "loading:world" => "while starting the world",
         "first-frame" => "after its first frame reached the screen",
         "guard:passed" => "after the pack had drawn its first frames",
+        "surface:lost" => "when the graphics driver reported its window surface lost",
+        "surface:recreate" => "while reattaching its window surface",
+        "surface:deferred" => {
+            "while reattaching its window surface (the driver still had the window)"
+        }
         "ended:error" | "ended:badly" => "on an error",
         _ => "while starting the game",
     }

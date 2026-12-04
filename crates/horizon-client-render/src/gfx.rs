@@ -668,6 +668,14 @@ struct LateSky {
     celestial: wgpu::RenderPipeline,
 }
 
+/// Android: how long frames wait before asking the driver again for a window
+/// surface it refused, and how many refusals in a row end the run with an
+/// error instead of a window that never draws again.
+#[cfg(target_os = "android")]
+const SURFACE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+#[cfg(target_os = "android")]
+const SURFACE_RETRY_LIMIT: u32 = 40;
+
 pub struct Renderer {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
@@ -984,6 +992,16 @@ pub struct Renderer {
     /// panics when such a surface is acquired from (it never had one that
     /// worked), so frames configure it again first and skip until it takes.
     surface_unconfigured: bool,
+    /// Android: when a window surface the driver refused may be asked for
+    /// again, and how many attempts have failed since the last one that
+    /// worked. A window the driver still has connected (its previous surface
+    /// is not gone yet, or another renderer holds it) is refused, not lost:
+    /// frames wait and try again, and give up with an error rather than
+    /// freeze for ever.
+    #[cfg(target_os = "android")]
+    surface_retry_at: Option<Instant>,
+    #[cfg(target_os = "android")]
+    surface_retry_failures: u32,
     surface_extent: std::sync::atomic::AtomicU64,
     pub drawn_sections: usize,
     /// Last frame's section draws (face ranges and translucent sections),
@@ -1773,7 +1791,7 @@ async fn open_backend(
     let surface = if offscreen {
         None
     } else {
-        match instance.create_surface(window.clone()) {
+        match Renderer::create_surface(&instance, window) {
             Ok(surface) => Some(surface),
             Err(e) => return Err(NoDevice::Failed(format!("{name} surface: {e}"))),
         }
@@ -2065,7 +2083,7 @@ impl Renderer {
                         let spare = renderer.surface.take();
                         Some(match spare {
                             Some(surface) => surface,
-                            None => renderer.instance.create_surface(window.clone())?,
+                            None => Self::create_surface(&renderer.instance, &window)?,
                         })
                     },
                     instance: renderer.instance.clone(),
@@ -4004,6 +4022,10 @@ impl Renderer {
             in_flight: std::collections::VecDeque::new(),
             #[cfg(target_os = "android")]
             android_in_flight_timeouts: 0,
+            #[cfg(target_os = "android")]
+            surface_retry_at: None,
+            #[cfg(target_os = "android")]
+            surface_retry_failures: 0,
             paced_elsewhere: false,
             first_frame: if previous.is_none() {
                 FirstFrame::Acquire
@@ -4341,6 +4363,38 @@ impl Renderer {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
+        // The window this surface belonged to is gone with it: the one that
+        // comes back is asked for from scratch.
+        self.surface_retry_at = None;
+        self.surface_retry_failures = 0;
+    }
+    /// `Instance::create_surface` for `window`, with a driver that refuses the
+    /// window (or panics while refusing it) reported as an error instead of
+    /// ending the process.
+    pub(crate) fn create_surface(
+        instance: &wgpu::Instance,
+        window: &Arc<Window>,
+    ) -> std::result::Result<wgpu::Surface<'static>, String> {
+        match crate::crash::contain(|| instance.create_surface(window.clone())) {
+            Ok(Ok(surface)) => Ok(surface),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(panic) => Err(format!(
+                "the graphics driver panicked while creating the window surface: {panic}"
+            )),
+        }
+    }
+    /// Android: whether a window surface the driver refused is still being
+    /// asked for. Such a renderer is not suspended, whatever `resize` left
+    /// behind: its window exists, and only its surface is missing.
+    pub fn surface_retry_pending(&self) -> bool {
+        #[cfg(target_os = "android")]
+        {
+            self.surface_retry_at.is_some()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            false
+        }
     }
     /// Reattach a window after surface loss or a failed renderer replacement.
     pub fn recreate_surface(&mut self) -> Result<()> {
@@ -4355,7 +4409,22 @@ impl Renderer {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
+        // Nothing of the old swapchain may still be queued when its surface
+        // goes: a driver that is still presenting from it keeps the window
+        // connected, and then refuses the next surface for that window.
+        #[cfg(target_os = "android")]
+        {
+            let _ = self.device.poll(wgpu::PollType::Poll);
+            self.in_flight.clear();
+            self.android_in_flight_timeouts = 0;
+        }
+        crate::crash::trace_always("surface:recreate");
+        #[cfg(target_os = "android")]
+        let was_deferred = self.surface_retry_at.is_some();
         self.surface = None;
+        // Android never trusts a surface set aside for a replacement: it goes
+        // too, and the window is asked for a fresh one (which is retried while
+        // the driver still has the window).
         #[cfg(target_os = "android")]
         let spare = {
             drop(spare);
@@ -4363,14 +4432,31 @@ impl Renderer {
         };
         let surface = match spare {
             Some(surface) => surface,
-            None => match self.instance.create_surface(self.window.clone()) {
+            None => match Self::create_surface(&self.instance, &self.window) {
                 Ok(surface) => surface,
                 Err(error) => {
                     #[cfg(target_os = "android")]
                     {
-                        log::warn!("Horizon renderer: surface recreation deferred ({error})");
+                        // The window is not lost, only still held: frames wait
+                        // and ask again, and a window that never comes back ends
+                        // the run with this error instead of a frozen picture.
+                        self.surface_retry_failures =
+                            self.surface_retry_failures.saturating_add(1);
+                        log::warn!(
+                            "Horizon renderer: surface recreation deferred ({error}; attempt {})",
+                            self.surface_retry_failures
+                        );
+                        crate::crash::trace_always("surface:deferred");
                         self.surface_unconfigured = true;
                         self.suspended = false;
+                        self.surface_retry_at = Some(Instant::now() + SURFACE_RETRY_DELAY);
+                        if self.surface_retry_failures >= SURFACE_RETRY_LIMIT {
+                            return Err(format!(
+                                "the window surface could not be recreated in {} attempts: {error}",
+                                self.surface_retry_failures
+                            )
+                            .into());
+                        }
                         return Ok(());
                     }
                     #[cfg(not(target_os = "android"))]
@@ -4378,6 +4464,11 @@ impl Renderer {
                 }
             },
         };
+        #[cfg(target_os = "android")]
+        {
+            self.surface_retry_at = None;
+            self.surface_retry_failures = 0;
+        }
         let configured = Self::configure(
             &self.device,
             &surface,
@@ -4400,6 +4491,14 @@ impl Renderer {
         self.surface_unconfigured = configured.is_err();
         self.surface = Some(surface);
         self.suspended = false;
+        // A resize that came while the driver still held the window was not
+        // stored (`resize` leaves a surface that is still being asked for
+        // alone): the render targets follow it now.
+        #[cfg(target_os = "android")]
+        if was_deferred {
+            let size = self.window.inner_size();
+            self.resize(size.width, size.height);
+        }
         Ok(())
     }
 
@@ -4905,6 +5004,12 @@ impl Renderer {
     pub fn resize(&mut self, width: u32, height: u32) {
         #[cfg(target_os = "android")]
         if self.surface.is_none() && self.offscreen.is_none() {
+            if self.surface_retry_at.is_some() {
+                // The window is still there, and its surface is still being
+                // asked for: the size it has now is the size `recreate_surface`
+                // follows when the surface comes, so it is not stored here.
+                return;
+            }
             // A resize can precede Resumed. Keep the windowed renderer suspended
             // until its new ANativeWindow exists; absence is not offscreen intent.
             if width > 0 && height > 0 {
@@ -6416,7 +6521,13 @@ impl Renderer {
         if let Some(flat) = &mut self.flat {
             flat.trim(|page| self.arena.has_page(page));
         }
-        if self.suspended {
+        // A window the driver has not given a surface for yet is not a
+        // suspended window: it is still asked for, a few times a second.
+        #[cfg(target_os = "android")]
+        let surface_pending = self.surface_retry_at.is_some();
+        #[cfg(not(target_os = "android"))]
+        let surface_pending = false;
+        if self.suspended && !surface_pending {
             return Ok(false);
         }
         #[cfg(target_os = "android")]
@@ -6431,11 +6542,17 @@ impl Renderer {
         }
         #[cfg(target_os = "android")]
         {
-            if self.suspended {
-                return Ok(false);
-            }
             if self.surface.is_none() && self.offscreen.is_none() {
-                let _ = self.recreate_surface();
+                // A window the driver would not give a surface for is asked for
+                // again a few times a second, not every frame; one that never
+                // comes back ends the run with an error instead of a freeze.
+                let due = match self.surface_retry_at {
+                    Some(at) => Instant::now() >= at,
+                    None => true,
+                };
+                if due {
+                    self.recreate_surface()?;
+                }
                 if self.surface.is_none() {
                     return Ok(false);
                 }
@@ -6502,7 +6619,15 @@ impl Renderer {
             self.surface_unconfigured = false;
         }
         let acquire = Instant::now();
-        let acquired = self.surface.as_ref().map(|s| s.get_current_texture());
+        // A surface wgpu has no working configuration for makes
+        // `get_current_texture` panic on its own error path, which no error
+        // scope sees: the window is reattached instead of the game ending on it.
+        let acquired = self.surface.as_ref().map(|s| {
+            match crate::crash::contain(|| s.get_current_texture()) {
+                Ok(acquired) => acquired,
+                Err(_) => wgpu::CurrentSurfaceTexture::Lost,
+            }
+        });
         self.last_wait = acquire.elapsed();
         let (surface_frame, reconfigure) = match acquired {
             None => (None, false),
@@ -6525,6 +6650,10 @@ impl Renderer {
                 return Ok(false);
             }
             Some(wgpu::CurrentSurfaceTexture::Lost) => {
+                // Android reports a window whose buffers it could not hand out
+                // as a lost surface: reattaching it gives the window a fresh
+                // queue of buffers.
+                crate::crash::trace_always("surface:lost");
                 self.recreate_surface()?;
                 return Ok(false);
             }

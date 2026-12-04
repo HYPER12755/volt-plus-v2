@@ -66,6 +66,12 @@ pub fn contain<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
+/// Whether this thread is inside `contain`. For hooks that record a panic as
+/// the end of a run, which a panic the renderer recovered from is not.
+pub fn is_contained() -> bool {
+    CONTAINED.with(Cell::get) > 0
+}
+
 /// For the hook: a panic inside `contain` is logged with its stack and kept for `contain` to
 /// return. False for any other panic.
 fn contained_panic(info: &std::panic::PanicHookInfo) -> bool {
@@ -110,6 +116,15 @@ pub fn trace(mark: &str) {
     if !TRACE_ON.load(Ordering::Relaxed) {
         return;
     }
+    if let Some(sink) = TRACE_SINK.get() {
+        sink(mark);
+    }
+}
+
+/// `trace` whether or not a window is open: for the rare marks a report must
+/// name even when they come long after a pack's first frames (a window surface
+/// the driver lost or would not give back).
+pub fn trace_always(mark: &str) {
     if let Some(sink) = TRACE_SINK.get() {
         sink(mark);
     }

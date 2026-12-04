@@ -1123,6 +1123,12 @@ impl Launcher {
                 // frames stays blamed for it (`restore_launcher`).
                 horizon_client::android_runtime::note_game_ended_badly();
                 horizon_client::android_runtime::return_to_launcher();
+                // The stopped game still holds the window's surface until it is
+                // dropped, and `restore_launcher` opens the launcher's own on the
+                // same window: dropping it first keeps the driver from refusing
+                // that surface (`ERROR_NATIVE_WINDOW_IN_USE_KHR`), which ended the
+                // process on its way back to the launcher instead of showing this.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(game)));
                 self.restore_launcher(events);
                 self.fail(msg);
             }
@@ -1220,7 +1226,7 @@ impl Launcher {
         if let Ok(message) = std::fs::read_to_string(self.home.join("android-error.txt")) {
             self.error = Some(message);
         }
-        if let Err(error) = self.open(events) {
+        if let Err(error) = self.open_guarded(events) {
             let had_window = self.window.is_some();
             let msg = error.to_string();
             self.fail(error);
@@ -1285,6 +1291,19 @@ impl Launcher {
         crate::diagnostics::record_error(&error.to_string());
         self.error = Some(error.to_string());
         let _ = std::fs::write(self.home.join("android-error.txt"), error.to_string());
+    }
+
+    /// `open` with a panic in it (a graphics driver that refuses the window in
+    /// a way that panics, say) turned into the error the launcher shows: the
+    /// launcher must never be the thing that takes the process down.
+    fn open_guarded(&mut self, events: &ActiveEventLoop) -> Result<()> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.open(events))) {
+            Ok(opened) => opened,
+            Err(_) => Err(
+                "The launcher could not open its window: the graphics driver panicked. Restart the app; if it keeps happening, switch Renderer to OpenGL in Settings > Video."
+                    .into(),
+            ),
+        }
     }
 
     fn open(&mut self, events: &ActiveEventLoop) -> Result<()> {
@@ -1692,6 +1711,11 @@ impl Launcher {
                 .horizon
                 .shader_pack;
             horizon_client::shader_guard::mark_pending(&guard_home, &pack);
+            // The panics a report shows are the ones this run leaves: an older
+            // run's must not be read as this one's.
+            for stale in ["last-rust-panic.txt", "previous-rust-panic.txt"] {
+                let _ = std::fs::remove_file(self.home.join("performance").join(stale));
+            }
             // Flush any debounced launcher/settings/touch saves before handing off to the game.
             self.flush_pending_saves(true);
             let can_reuse_renderer = self
@@ -1813,7 +1837,7 @@ impl ApplicationHandler for Launcher {
             return;
         }
         let had_window = self.window.is_some();
-        if let Err(error) = self.open(events) {
+        if let Err(error) = self.open_guarded(events) {
             let msg = error.to_string();
             self.fail(error);
             if !had_window && self.renderer.is_none() && !msg.contains("Native window unavailable")
