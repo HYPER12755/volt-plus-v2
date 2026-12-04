@@ -68,6 +68,15 @@ class AndroidSurfaceRecoveryTests(unittest.TestCase):
         for stage in ("surface:lost", "surface:recreate", "surface:deferred"):
             self.assertIn(f'"{stage}" =>', guard)
 
+    def test_a_stopped_run_says_what_it_stopped_on(self) -> None:
+        launcher = _read("crates/horizon-client/src/android/launcher.rs")
+        guard = _read("crates/horizon-client/src/shader_guard.rs")
+        self.assertIn("pub fn last_panic(home: &Path) -> Option<String>", guard)
+        self.assertIn("pub fn stopped_run_report(", guard)
+        self.assertIn("horizon_client::shader_guard::last_panic(&self.home)", launcher)
+        self.assertIn("crate::diagnostics::tail(path, 1024 * 1024)", launcher)
+        self.assertIn("self.last_run_open = true;", launcher)
+
 
 if __name__ == "__main__":
     unittest.main()

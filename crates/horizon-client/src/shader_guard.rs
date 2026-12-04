@@ -277,17 +277,63 @@ pub fn last_exit(home: &Path) -> Option<String> {
     })
 }
 
+/// The panic that ended a run, as one short line for a message on the screen:
+/// `AndroidSurface failed: ERROR_NATIVE_WINDOW_IN_USE_KHR (instance.rs:480)`.
+/// None when the run recorded no panic of its own.
+pub fn last_panic(home: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(home.join("performance/last-rust-panic.txt")).ok()?;
+    let mut lines = text
+        .lines()
+        .skip_while(|line| !line.starts_with("panicked at "));
+    let at = lines
+        .next()?
+        .trim_start_matches("panicked at ")
+        .trim()
+        .trim_end_matches(':');
+    let message: String = lines
+        .find(|line| !line.trim().is_empty())?
+        .trim()
+        .chars()
+        .take(160)
+        .collect();
+    // `third_party/wgpu-hal/src/vulkan/instance.rs:480:69` -> `instance.rs:480`.
+    let file = at.rsplit('/').next().unwrap_or(at);
+    let mut parts = file.rsplitn(3, ':');
+    Some(match (parts.next(), parts.next(), parts.next()) {
+        (Some(_column), Some(line), Some(name)) => format!("{message} ({name}:{line})"),
+        _ => format!("{message} ({file})"),
+    })
+}
+
 /// The lines of the previous run's log that say something about a pack: the engine's own
 /// errors, wgpu validation, and the pack footprint line. Everything else in a log is the
 /// world loading, and a report full of that is a report nobody reads.
 pub fn crash_report(home: &Path, pack: &str, stage: &str) -> String {
+    let log = std::fs::read_to_string(home.join("performance/previous-run.log")).ok();
+    report(home, pack, stage, last_exit(home), log)
+}
+
+/// The report for a run that has just stopped in this session, with `log` the end of
+/// that run's own log. Android's account of the last death belongs to the process
+/// before this one, which is still running, so it is left out.
+pub fn stopped_run_report(home: &Path, pack: &str, stage: &str, log: Option<String>) -> String {
+    report(home, pack, stage, None, log)
+}
+
+fn report(
+    home: &Path,
+    pack: &str,
+    stage: &str,
+    exit: Option<String>,
+    log: Option<String>,
+) -> String {
     let pack = pack.trim();
     let mut out = if pack.is_empty() {
         format!("volt-plus: game run ended without a clean exit\nstage: {stage}\n")
     } else {
         format!("volt-plus: shader pack crash\npack: {pack}\nstage: {stage}\n")
     };
-    if let Some(exit) = last_exit(home) {
+    if let Some(exit) = exit {
         out.push_str(&format!("android: {exit}\n"));
     }
     if let Ok(text) = std::fs::read_to_string(home.join("performance/last-rust-panic.txt")) {
@@ -305,7 +351,7 @@ pub fn crash_report(home: &Path, pack: &str, stage: &str) -> String {
         out.push_str(&first.join("\n"));
         out.push('\n');
     }
-    if let Ok(text) = std::fs::read_to_string(home.join("performance/previous-run.log")) {
+    if let Some(text) = log {
         let interesting: Vec<&str> = text
             .lines()
             .rev()
@@ -325,7 +371,7 @@ pub fn crash_report(home: &Path, pack: &str, stage: &str) -> String {
             .rev()
             .collect();
         if !interesting.is_empty() {
-            out.push_str("--- last run, pack lines ---\n");
+            out.push_str("--- pack lines from the log ---\n");
             for line in interesting {
                 out.push_str(&line.chars().take(220).collect::<String>());
                 out.push('\n');
@@ -399,6 +445,52 @@ mod tests {
             Some("native_crash: SIGSEGV (signal 11) at 0x0 (2048 MiB pss, 1024 MiB rss)"),
             "the newest exit, its first line, and the memory it held"
         );
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn the_last_panic_is_one_line_for_a_message() {
+        let home = tmp();
+        assert_eq!(last_panic(&home), None, "no panic recorded");
+        std::fs::create_dir_all(home.join("performance")).unwrap();
+        std::fs::write(
+            home.join("performance/last-rust-panic.txt"),
+            "panic_timestamp_ms: 1796347405178\n\npanicked at third_party/wgpu-hal/src/vulkan/instance.rs:480:69:\n\nAndroidSurface failed: ERROR_NATIVE_WINDOW_IN_USE_KHR\n\n   0: <unknown>\n",
+        )
+        .unwrap();
+        assert_eq!(
+            last_panic(&home).as_deref(),
+            Some("AndroidSurface failed: ERROR_NATIVE_WINDOW_IN_USE_KHR (instance.rs:480)")
+        );
+        // A location without a column keeps its file name and line.
+        std::fs::write(
+            home.join("performance/last-rust-panic.txt"),
+            "panicked at src/game.rs:12:\nboom\n",
+        )
+        .unwrap();
+        assert_eq!(last_panic(&home).as_deref(), Some("boom (game.rs:12)"));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_report_for_a_run_that_just_stopped_leaves_out_the_previous_death() {
+        let home = tmp();
+        std::fs::create_dir_all(home.join("performance")).unwrap();
+        std::fs::write(
+            home.join("performance/android-exits.json"),
+            r#"{"schema":2,"collection_status":"ok","exits":[{"reason_name":"native_crash","description":"SIGSEGV"}]}"#,
+        )
+        .unwrap();
+        let log = Some("shader pack BSL: wgpu error\nworld loaded\n".to_owned());
+        let report = stopped_run_report(&home, "BSL", "pack:final", log);
+        assert!(report.contains("pack: BSL\nstage: pack:final\n"));
+        assert!(!report.contains("android:"), "{report}");
+        assert!(
+            report.contains("--- pack lines from the log ---\nshader pack BSL: wgpu error\n"),
+            "{report}"
+        );
+        // The report for a process that died names what Android said.
+        assert!(crash_report(&home, "BSL", "pack:final").contains("android: native_crash: SIGSEGV"));
         let _ = std::fs::remove_dir_all(home);
     }
 

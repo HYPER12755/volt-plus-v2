@@ -1117,7 +1117,24 @@ impl Launcher {
                 self.game = Some(game);
             }
             Err(_) => {
-                let msg = "Game stopped unexpectedly (recovered safely). If Play closed on Vulkan, switch Renderer to OpenGL in Settings > Video.".to_owned();
+                // Read before the game is dropped: a panic in its `Drop` would
+                // become the last panic on record, and this is the one that
+                // stopped the run.
+                let report_note = if horizon_client::shader_guard::pending(
+                    &self.catalog.config.game_home(&self.home),
+                )
+                .is_some()
+                {
+                    " Its report is under Last run and on your clipboard."
+                } else {
+                    ""
+                };
+                let msg = match horizon_client::shader_guard::last_panic(&self.home) {
+                    Some(panic) => format!(
+                        "Game stopped on: {panic} (recovered safely).{report_note} If Play closed on Vulkan, switch Renderer to OpenGL in Settings > Video."
+                    ),
+                    None => "Game stopped unexpectedly (recovered safely). If Play closed on Vulkan, switch Renderer to OpenGL in Settings > Video.".to_owned(),
+                };
                 log::error!("Horizon: {msg}");
                 // A panic is not a clean return: a shader pack still inside its first
                 // frames stays blamed for it (`restore_launcher`).
@@ -1162,7 +1179,7 @@ impl Launcher {
                     horizon_client::shader_guard::block(&shader_home, &pack);
                 }
                 self.catalog.status = format!(
-                    "The game stopped {} with shader pack '{pack}'. Its report is on your clipboard at the next start{}.",
+                    "The game stopped {} with shader pack '{pack}'. Its report is on your clipboard and under Last run{}.",
                     horizon_client::shader_guard::stage_label(&stage),
                     if guarded {
                         ", and the pack stays off until you pick it again"
@@ -1171,6 +1188,28 @@ impl Launcher {
                     }
                 )
                 .into();
+                // The report is on the clipboard and under Last run now, not only at the
+                // next start: what stopped a run is worth reading while it is still the
+                // thing on the screen. Its log is this run's own, which is still being
+                // written (the profile's, or the launcher's when they are the same).
+                let log = [shader_home.join("logs/latest.log"), self.home.join("logs/latest.log")]
+                    .iter()
+                    .find_map(|path| crate::diagnostics::tail(path, 1024 * 1024).ok())
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+                let report = format!(
+                    "renderer: {}\n{}",
+                    self.catalog.config.renderer.label(),
+                    horizon_client::shader_guard::stopped_run_report(
+                        &self.home, &pack, &stage, log
+                    )
+                );
+                {
+                    use horizon_client::clipboard::Clipboard;
+                    let mut board = horizon_client::clipboard::SystemClipboard::default();
+                    board.set(&report);
+                }
+                self.last_run = Some(report.lines().map(str::to_owned).collect());
+                self.last_run_open = true;
             }
         } else {
             horizon_client::shader_guard::launch_clean(&shader_home);
