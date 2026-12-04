@@ -433,6 +433,11 @@ impl Game<'_> {
             return;
         }
         let path_owned = path.to_path_buf();
+        // Which part of a pack's launch is running, for the breadcrumb that outlives a
+        // process death (the renderer adds its build and its first frames' passes, and
+        // closes the window after them or when the pack does not run).
+        horizon_client::crash::trace_window(true);
+        horizon_client::crash::trace("native:read");
         let checked = run_on_large_stack("native-shader-check", move || {
             Pack::read(&path_owned).map_err(|e| vec![e]).and_then(|mut pack| {
                 repair_pack_if_needed(&mut pack);
@@ -548,6 +553,9 @@ impl Game<'_> {
         let started = Instant::now();
         let cfg_clone = cfg.clone();
         let profile_label = cfg.profile.label();
+        // The breadcrumb that outlives a process death (see `tick_native_shader_pack`).
+        horizon_client::crash::trace_window(true);
+        horizon_client::crash::trace("volt:runtime");
         let built = run_on_large_stack("volt-shaders-check", move || cfg_clone.build_runtime())
             .and_then(|res| res);
         let lights = horizon_client::gfx::block_light::LightTable::default();

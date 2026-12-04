@@ -1206,6 +1206,9 @@ impl NativePost {
             return false;
         };
         for (i, ((label, pipeline), group)) in self.passes.iter().zip(groups).enumerate() {
+            // Which pass of the pack's first frames is running, for the breadcrumb a GPU
+            // that never finishes one leaves behind (as `PackPost::run` does).
+            crate::crash::trace(&format!("native:pass {label}"));
             let view = match (self.plan[i].writes, &self.targets, &self.named) {
                 (Writes::Chain(slot), Some((_, t)), _) => &t[slot],
                 (Writes::Target(j), _, Some((_, n))) => &n[j],

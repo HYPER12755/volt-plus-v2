@@ -23,6 +23,9 @@ pub struct NativePack {
     pub shadow: Option<NativeShadow>,
     /// GPU time of each pass, while the renderer asks for it (`pack_timing.rs`).
     pub timing: Option<PassTiming>,
+    /// Frames drawn since the pack was installed: the breadcrumb window (`crash::trace`) is
+    /// open for the first few, as `PackPost::run` does for a `shaders/` pack.
+    pub frames: u32,
 }
 
 impl NativePack {
@@ -31,6 +34,28 @@ impl NativePack {
     /// Also returns its stages' labels, in the order they draw. Errors name the stage wgpu
     /// refused.
     pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        terrain: &TerrainShape<'_>,
+        report: Report,
+        constants: &[(String, f64)],
+        lights: super::block_light::LightTable,
+    ) -> Result<(Self, Vec<String>), String> {
+        // A backend may refuse a layout or pipeline the pack asks for (a stage's bindings
+        // past its sampled-texture limit, say): the pack is refused with that error instead
+        // of a validation error escaping to the renderer's uncaptured handler.
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        crate::crash::trace("native:build");
+        let built = Self::build(device, queue, terrain, report, constants, lights);
+        let refused = pollster::block_on(scope.pop());
+        match (built, refused) {
+            (Ok(built), None) => Ok(built),
+            (Ok(_), Some(e)) => Err(e.to_string()),
+            (Err(e), _) => Err(e),
+        }
+    }
+
+    fn build(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         terrain: &TerrainShape<'_>,
@@ -136,6 +161,7 @@ impl NativePack {
         frame.reads_opaque_depth = bindings.opaque_depth;
         frame.reads_opaque_color = bindings.opaque_color;
         frame.reads_translucent_shadow = reads_translucent_shadow;
+        crate::crash::trace("native:build-shadow");
         let shadow = report
             .shadow
             .as_ref()
@@ -175,6 +201,7 @@ impl NativePack {
             .stages
             .into_iter()
             .partition(|s| s.kind == StageKind::Post);
+        crate::crash::trace("native:build-sky");
         let sky = others
             .iter()
             .find(|s| s.kind == StageKind::Sky)
@@ -191,11 +218,13 @@ impl NativePack {
             })
             .transpose()?;
         let vertex_stage = others.iter().find(|s| s.kind == StageKind::Vertex);
+        crate::crash::trace("native:build-material");
         let material = others
             .iter()
             .find(|s| s.kind == StageKind::Material)
             .map(|stage| NativeMaterial::new(device, terrain, &frame, stage, vertex_stage, constants, fog))
             .transpose()?;
+        crate::crash::trace("native:build-post");
         let post = (!post.is_empty())
             .then(|| {
                 NativePost::new(
@@ -231,6 +260,7 @@ impl NativePack {
             weather,
             shadow,
             timing: None,
+            frames: 0,
         };
         Ok((pack, labels))
     }

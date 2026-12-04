@@ -2241,23 +2241,30 @@ impl Launcher {
                     Action::ToggleDiscordPresence,
                     dp_on,
                 );
-                // "Launch with Nexora", beside Play: a pill at the Play row's right end when
-                // it fits beside the Play button, else under the Discord button at the left.
+                // "Launch with Nexora": a small pill beside Play, at its right when the row
+                // has room for it, else on the Play button's top-right corner. It is never
+                // part of the left column again.
                 let nexora_on = self.catalog.config.launch_with_nexora;
+                let (nex_w, nex_h) = (92.0_f32, 24.0_f32);
                 let play_right = play_rect[0] + play_rect[2];
                 let room = (gx - 8.0 - play_right - 8.0).max(0.0);
-                let nexora_rect = if room >= 118.0 {
-                    [play_right + 8.0, play_rect[1] + 4.0, room.min(160.0), play_rect[3] - 8.0]
+                let nexora_rect = if room >= nex_w {
+                    [
+                        play_right + 8.0,
+                        play_rect[1] + (play_rect[3] - nex_h) * 0.5,
+                        nex_w,
+                        nex_h,
+                    ]
                 } else {
-                    [12.0, h - 120.0, 232.0, 32.0]
+                    [play_right - nex_w, play_rect[1] - nex_h - 4.0, nex_w, nex_h]
                 };
                 let (nx, ny, nw, nh) = (nexora_rect[0], nexora_rect[1], nexora_rect[2], nexora_rect[3]);
-                ui.rounded(nx, ny, nw, nh, 16.0, if nexora_on { my3_accent_soft() } else { my3_surface() });
-                ui.border(nx, ny, nw, nh, 16.0, if nexora_on { my3_accent() } else { my3_border() });
+                ui.rounded(nx, ny, nw, nh, 12.0, if nexora_on { my3_accent_soft() } else { my3_surface() });
+                ui.border(nx, ny, nw, nh, 12.0, if nexora_on { my3_accent() } else { my3_border() });
                 ui.centered_fit(
                     Face::SemiBold,
-                    11.5,
-                    [nx + 8.0, ny, nw - 16.0, nh],
+                    10.0,
+                    [nx + 6.0, ny, nw - 12.0, nh],
                     my3_text(),
                     &format!("Nexora: {}", if nexora_on { "ON" } else { "OFF" }),
                 );

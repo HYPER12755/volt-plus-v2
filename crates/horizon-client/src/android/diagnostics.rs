@@ -326,6 +326,7 @@ pub fn export(home: &Path) -> Result<PathBuf, String> {
                                     | "current-session.json"
                                     | "previous-session.json"
                                     | "last-rust-panic.txt"
+                                    | "previous-rust-panic.txt"
                                     | "previous-error.txt"
                             ))
                     {
