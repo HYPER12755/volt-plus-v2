@@ -758,7 +758,8 @@ impl Game<'_> {
                         std::env::current_dir()?.join("saves"),
                         &self.options.resources,
                     )
-                    .with_user(|| self.options.player_name()),
+                    .with_user(|| self.options.player_name())
+                    .when_nexora(),
                 );
             }
             let skip = self.settings.file.bool("skipMultiplayerWarning");
@@ -1206,7 +1207,8 @@ impl Game<'_> {
         }
         let saves = std::env::current_dir()?.join("saves");
         let mut title = horizon_client::title::Title::new(saves.clone(), &self.options.resources)
-            .with_user(|| self.options.player_name());
+            .with_user(|| self.options.player_name())
+            .when_nexora();
         title.last_server = self.settings.file.string("lastServer");
         title.skip_multiplayer_warning = self.settings.file.bool("skipMultiplayerWarning");
         if single_player && reason.is_none() {

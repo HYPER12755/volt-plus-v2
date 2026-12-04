@@ -9,7 +9,7 @@ use horizon_assets::item_model::{
 };
 use horizon_client::{
     block_entity_render::{diffuse_lights, vertex_light},
-    hud::{HudBatch, Rect},
+    hud::{Blend, HudBatch, Rect, rgba},
     item_render::{self, ItemRenderState, SpecialHost, WorldSink},
     items::ItemStack,
     mesher::Vertex,
@@ -322,6 +322,39 @@ impl Game<'_> {
             self.glint_frame.speed,
             self.glint_frame.alpha,
         );
+        if &*stack.item == "minecraft:netherite_sword" {
+            self.draw_sword_fire(batch, x, y);
+        }
+    }
+    /// The crimson fire over the netherite sword's icon (built in): three
+    /// tongues of vanilla's animated fire along the blade, burning upward and
+    /// drawn additively, each a different part of the fire and each licking
+    /// to its own height.
+    fn draw_sword_fire(&self, batch: &mut HudBatch, x: f32, y: f32) {
+        let Some(fire) = self.gui.atlas.sprites.get("block/fire_0").copied() else {
+            return;
+        };
+        let t = self.glint_frame.millis / 1000.0;
+        let start = batch.vertices.len();
+        // Points along the blade of the 16 x 16 icon, hilt to tip.
+        for (k, (bx, by)) in [(6.0, 10.5), (8.4, 8.1), (10.8, 5.7)].into_iter().enumerate() {
+            let k = k as f32;
+            let flick = 0.5 * (t * 11.0 + k * 1.9).sin() + 0.5 * (t * 17.3 + k * 3.1).sin();
+            let (w, h) = (5.0, 5.5 + 1.5 * flick);
+            let span = (fire.u1 - fire.u0) * 0.5;
+            let mut part = fire;
+            part.u0 = fire.u0 + span * 0.5 * k;
+            part.u1 = part.u0 + span;
+            batch.rect_uv(
+                x + bx - 1.75 - w / 2.0,
+                y + by - 1.75 - h,
+                w,
+                h,
+                part,
+                rgba(204, 33, 25, 255),
+            );
+        }
+        batch.blend_since(start, Blend::Additive);
     }
     /// The glint clock, options and sprite for this frame: read once per
     /// frame, not per item (`GameRenderer.extractOptions`).
@@ -352,7 +385,9 @@ impl Game<'_> {
         if cg.enabled {
             cg.preset.rgba_factor(self.started.elapsed().as_secs_f32())
         } else {
-            [1.0, 1.0, 1.0, 0.0]
+            // Built in: the enchantment glint is crimson instead of vanilla's
+            // purple. (The custom glint's own presets still override it.)
+            [1.0, 0.16, 0.22, 1.0]
         }
     }
     /// The `ENTITY_GLINT_TEXTURING` inputs of this frame.

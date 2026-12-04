@@ -142,6 +142,11 @@ pub enum Foil {
 /// Where submitted quads go.
 pub trait ItemSink {
     fn quad(&mut self, quad: ItemQuad);
+    /// A quad that is its own light (a flame): drawn at full brightness,
+    /// unshaded by the level's light. Sinks that shade override this.
+    fn glow(&mut self, quad: ItemQuad) {
+        self.quad(quad);
+    }
 }
 impl ItemSink for Vec<ItemQuad> {
     fn quad(&mut self, quad: ItemQuad) {
@@ -201,6 +206,9 @@ pub struct ItemRenderState {
     pub layers: Vec<LayerRender>,
     pub oversized_in_gui: bool,
     pub animated: bool,
+    /// The item burns: crimson fire is drawn over it in the world (the
+    /// netherite sword, built in).
+    pub burning: bool,
 }
 impl ItemRenderState {
     pub fn is_empty(&self) -> bool {
@@ -255,6 +263,71 @@ impl ItemRenderState {
                 ),
             }
         }
+        if self.burning {
+            submit_fire(self, sprites, pose, sink);
+        }
+    }
+}
+
+/// The item that burns, built in: the netherite sword.
+const BURNING_ITEM: &str = "minecraft:netherite_sword";
+/// The flames: vanilla's animated fire, packed in the HUD atlas.
+const FIRE_SPRITE: &str = "block/fire_0";
+/// The flames' tint, ARGB: the fire's orange and yellow go crimson.
+const FIRE_COLOR: u32 = 0xFFFF_3B2A;
+
+/// Crimson fire over a burning item's blade, in the world: four sheets of
+/// vanilla's animated fire round the sprite's diagonal, from the hilt to past
+/// the tip. Each stands off the blade on its own side, so from any angle the
+/// sword is wreathed in flame; the fire's own animation flickers in the atlas.
+fn submit_fire(
+    state: &ItemRenderState,
+    sprites: &HashMap<String, Rect>,
+    pose: Mat4,
+    sink: &mut dyn ItemSink,
+) {
+    let Some(fire) = sprites.get(FIRE_SPRITE).copied() else {
+        return;
+    };
+    let Some(layer) = state.layers.first() else {
+        return;
+    };
+    // The sprite's diagonal, hilt to tip, in the item model's own units: a
+    // generated model is 16 x 16 and one unit thick, centred on z = 8.
+    let (hilt, tip) = (Vec3::new(5.5, 5.5, 8.0), Vec3::new(14.5, 14.5, 8.0));
+    let width = 5.0;
+    let m = pose * layer.matrix;
+    let (a, b) = (m.transform_point3(hilt), m.transform_point3(tip));
+    for side in [
+        Vec3::new(-1.0, 1.0, 0.0),
+        Vec3::new(1.0, -1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.0, 0.0, -1.0),
+    ] {
+        let n = side.normalize();
+        sink.glow(ItemQuad {
+            pos: [
+                a,
+                b,
+                m.transform_point3(tip + n * width),
+                m.transform_point3(hilt + n * width),
+            ],
+            // The fire's base runs along the blade, its flames stand off it.
+            uv: [
+                [fire.u0, fire.v1],
+                [fire.u1, fire.v1],
+                [fire.u1, fire.v0],
+                [fire.u0, fire.v0],
+            ],
+            foil_uv: [[0.0; 2]; 4],
+            normal: transform_normal(m, n),
+            color: FIRE_COLOR,
+            foil: Foil::None,
+            light_emission: 15,
+            cull_back: false,
+            translucent: false,
+            oit: false,
+        });
     }
 }
 
@@ -717,6 +790,7 @@ impl ItemRenderer {
             layers,
             oversized_in_gui: resolved.oversized_in_gui,
             animated,
+            burning: stack.item == BURNING_ITEM,
         }
     }
     /// `GrassColor.get` over the loaded colormap.
@@ -843,6 +917,15 @@ pub struct WorldSink<'a> {
 impl ItemSink for WorldSink<'_> {
     fn quad(&mut self, q: ItemQuad) {
         let brightness = self.lights.map_or(1.0, |l| diffuse(q.normal, l));
+        self.push(q, brightness);
+    }
+    /// A flame: full brightness, whatever the level's light.
+    fn glow(&mut self, q: ItemQuad) {
+        self.push(q, 1.0);
+    }
+}
+impl WorldSink<'_> {
+    fn push(&mut self, q: ItemQuad, brightness: f32) {
         let [a, r, g, b] = q.color.to_be_bytes();
         let c = |v: u8| (f32::from(v) * brightness) as u32;
         let color = u32::from(a) << 24 | c(b) << 16 | c(g) << 8 | c(r);

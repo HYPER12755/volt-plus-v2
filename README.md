@@ -79,6 +79,7 @@
 - 🎮 **Touch controls**: four control styles including MCPE Bedrock, dynamic floating joystick, the Volt+ Control Hub and a full on-screen layout editor with opacity and sizing.
 - 🎬 **Screen recorder**: 240p–1440p × 30–165 FPS, microphone / in-game / no audio, raw gameplay (HUD hidden) or with controls, straight into `Movies/VoltPlus`.
 - 🌐 **Java multiplayer**: direct connections to Java Edition servers and LAN worlds, online or offline mode.
+- 🩸 **Netherite, built in**: netherite armour and tools are blood red with their texture kept, the enchantment glint is crimson instead of purple, and the netherite sword burns with red fire — for everyone, no pack to install.
 
 ---
 
@@ -150,6 +151,12 @@ keeps the normal Volt+ experience. The baked clips and loading image are in
 folder to `nexora` beside the game version, or to the launcher's data directory
 as `nexora`. The Android build packages this folder as `nexora.zip` and unpacks
 it into app storage.
+
+With Nexora on, the title's own screens (Options, world select, multiplayer)
+keep the title's video behind them and its crystal-red buttons; a world's menus
+do not. The loading picture carries a small **Nexora: ON** switch in its
+top-right corner: tapping it turns Nexora off for that run, and the game
+carries on with the normal loading screen and title.
 
 To regenerate the assets from the original videos, install Python 3 and ffmpeg,
 then run:

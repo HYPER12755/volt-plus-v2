@@ -845,16 +845,34 @@ pub fn paint(batch: &mut HudBatch, atlas: &HudAtlas, draws: &[Draw]) {
                 w,
                 h,
                 color,
-            } => crate::ui::nine_slice(
-                batch,
-                atlas,
-                &format!("gui/sprites/{sprite}"),
-                *x as f32,
-                *y as f32,
-                *w as f32,
-                *h as f32,
-                crate::hud_layout::abgr(*color as u32),
-            ),
+            } => {
+                let nexora = crate::ui::nexora_look()
+                    && matches!(
+                        sprite.as_str(),
+                        "widget/button" | "widget/button_highlighted" | "widget/button_disabled"
+                    );
+                if nexora {
+                    // A Nexora title's screens: crystal red in place of the sprite.
+                    crate::ui::nexora_button(
+                        batch,
+                        atlas,
+                        [*x as f32, *y as f32, *w as f32, *h as f32],
+                        sprite != "widget/button_disabled",
+                        sprite == "widget/button_highlighted",
+                    );
+                } else {
+                    crate::ui::nine_slice(
+                        batch,
+                        atlas,
+                        &format!("gui/sprites/{sprite}"),
+                        *x as f32,
+                        *y as f32,
+                        *w as f32,
+                        *h as f32,
+                        crate::hud_layout::abgr(*color as u32),
+                    );
+                }
+            }
             Draw::Blit {
                 texture,
                 x,
@@ -871,7 +889,13 @@ pub fn paint(batch: &mut HudBatch, atlas: &HudAtlas, draws: &[Draw]) {
                     .trim_start_matches("textures/")
                     .trim_end_matches(".png");
                 if batch.nexora_menu_background && matches!(key, "gui/menu_background" | "gui/menu_list_background" | "gui/tab_header_background") {
-                    batch.fill(atlas, *x as f32, *y as f32, *w as f32, *h as f32, crate::hud::rgba(10, 0, 4, 60));
+                    // A Nexora title's screen: a faint tint, the video stays in view.
+                    let tint = if key == "gui/menu_background" {
+                        crate::hud::NEXORA_SCREEN_TINT
+                    } else {
+                        crate::hud::NEXORA_LIST_TINT
+                    };
+                    batch.fill(atlas, *x as f32, *y as f32, *w as f32, *h as f32, tint);
                     continue;
                 }
                 let key = if atlas.sprites.contains_key(key) {

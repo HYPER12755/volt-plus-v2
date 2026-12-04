@@ -160,6 +160,40 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 /// A packed atlas image: sprite name, size and RGBA pixels.
 type PackedImage = (String, u32, u32, Vec<u8>);
+
+/// The atlas sprites painted blood red by [`blood_red`]: netherite's armour
+/// (its items and the layers it wears) and netherite's tools.
+const BLOOD_RED: &[&str] = &[
+    "item/netherite_helmet",
+    "item/netherite_chestplate",
+    "item/netherite_leggings",
+    "item/netherite_boots",
+    "item/netherite_sword",
+    "item/netherite_axe",
+    "item/netherite_pickaxe",
+    "item/netherite_shovel",
+    "item/netherite_hoe",
+    "entity/equipment/humanoid/netherite",
+    "entity/equipment/humanoid_leggings/netherite",
+];
+
+/// Paints a sprite blood red, in place: its texture stays what it is (every
+/// shade, highlight and outline), only the hue is replaced. Each pixel keeps
+/// its brightness, lifted a little so netherite's dark greys read as deep
+/// red rather than black, and is mapped onto a crimson ramp.
+fn blood_red(pixels: &mut [u8]) {
+    for p in pixels.as_chunks_mut::<4>().0 {
+        if p[3] == 0 {
+            continue;
+        }
+        let l = (0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]))
+            / 255.0;
+        let l = l.powf(0.78) * 255.0;
+        p[0] = (l * 1.9).min(255.0) as u8;
+        p[1] = (l * 0.18).min(255.0) as u8;
+        p[2] = (l * 0.17).min(255.0) as u8;
+    }
+}
 /// A frame of an animated strip at `x, y`, nearest-resampled to the longer
 /// side of the frame: array layers are square, as `Sprites::load` keeps them
 /// for the world's sprite arrays.
@@ -905,6 +939,12 @@ impl HudAtlas {
         {
             edition.3 = pixels;
         }
+        // Built in: netherite's armour and tools are blood red, for everyone.
+        for image in &mut images {
+            if BLOOD_RED.contains(&image.0.as_str()) {
+                blood_red(&mut image.3);
+            }
+        }
         #[cfg(target_os = "android")]
         let atlas_limit = crate::android_runtime::atlas_limit().min(MAX_ATLAS_SIZE);
         #[cfg(not(target_os = "android"))]
@@ -1153,6 +1193,14 @@ pub struct HudBatch {
     /// set on title-menu batches; world and vanilla batches remain unchanged.
     pub nexora_menu_background: bool,
 }
+/// The tints over a Nexora title's video on the title's own screens (Options,
+/// world select, multiplayer): the whole screen, a list between its
+/// separators, and a tiled panel or tab header. The clip is dark (its mean
+/// red is about 31 of 255), so the tints are faint: a heavier one took the
+/// video to black and the screens looked as if it were not there at all.
+pub const NEXORA_SCREEN_TINT: u32 = 0x1C04_000A; // rgba(10, 0, 4, 28)
+pub const NEXORA_LIST_TINT: u32 = 0x2C04_000A; // rgba(10, 0, 4, 44)
+pub const NEXORA_PANEL_TINT: u32 = 0x4005_000C; // rgba(12, 0, 5, 64)
 /// How a run of HUD vertices blends and tests depth.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Blend {
