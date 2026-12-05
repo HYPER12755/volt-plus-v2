@@ -1969,7 +1969,9 @@ fn option_widget(s: &Settings, opt: Opt, x: f32, y: f32, w: f32) -> Widget {
             s.touch.mode != crate::touch::Mode::Dpad && !s.touch.sprint_with_joystick
         }
         Opt::TouchInteract => !s.touch.crosshair(),
-        Opt::TouchCrosshairGestures | Opt::TouchAttackButtonLook => s.touch.crosshair(),
+        // "Look while attacking" applies in every scheme now (Attack *and* Use
+        // keep turning the camera); only the gesture option is Crosshair-only.
+        Opt::TouchCrosshairGestures => s.touch.crosshair(),
         Opt::TouchSwapJumpSneak => s.touch.mode == crate::touch::Mode::Dpad,
         _ => true,
     };

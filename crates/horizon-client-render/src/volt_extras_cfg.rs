@@ -729,6 +729,9 @@ pub struct UkuHudConfig {
     pub potion_enabled: bool,
     pub armor_anchor: UkuAnchor,
     pub armor_side: UkuSide,
+    /// Pixel offset applied on top of the anchor (issue 10: place Armor HUD by x/y).
+    pub armor_x: i32,
+    pub armor_y: i32,
     pub box_style: UkuStyle,
     pub durability_display: UkuDurability,
     pub show_offhand: bool,
@@ -745,6 +748,8 @@ impl Default for UkuHudConfig {
             potion_enabled: true,
             armor_anchor: UkuAnchor::Hotbar,
             armor_side: UkuSide::Right,
+            armor_x: 0,
+            armor_y: 0,
             box_style: UkuStyle::Hotbar,
             durability_display: UkuDurability::Bar,
             show_offhand: true,
@@ -2874,6 +2879,8 @@ impl VoltExtras {
             "uku.potion" => self.uku_hud.potion_enabled = flag(value, self.uku_hud.potion_enabled),
             "uku.armorAnchor" => self.uku_hud.armor_anchor = UkuAnchor::parse(value, self.uku_hud.armor_anchor),
             "uku.armorSide" => self.uku_hud.armor_side = UkuSide::parse(value, self.uku_hud.armor_side),
+            "uku.armorX" => if let Ok(v) = value.parse::<i32>() { self.uku_hud.armor_x = v.clamp(-512, 512); },
+            "uku.armorY" => if let Ok(v) = value.parse::<i32>() { self.uku_hud.armor_y = v.clamp(-512, 512); },
             "uku.style" => self.uku_hud.box_style = UkuStyle::parse(value, self.uku_hud.box_style),
             "uku.durability" => self.uku_hud.durability_display = UkuDurability::parse(value, self.uku_hud.durability_display),
             "uku.offhand" => self.uku_hud.show_offhand = flag(value, self.uku_hud.show_offhand),
@@ -3441,6 +3448,8 @@ impl VoltExtras {
         let _ = writeln!(s, "volt.uku.potion:{}", bool_s(u.potion_enabled));
         let _ = writeln!(s, "volt.uku.armorAnchor:{}", u.armor_anchor.name());
         let _ = writeln!(s, "volt.uku.armorSide:{}", u.armor_side.name());
+        let _ = writeln!(s, "volt.uku.armorX:{}", u.armor_x);
+        let _ = writeln!(s, "volt.uku.armorY:{}", u.armor_y);
         let _ = writeln!(s, "volt.uku.style:{}", u.box_style.name());
         let _ = writeln!(s, "volt.uku.durability:{}", u.durability_display.name());
         let _ = writeln!(s, "volt.uku.offhand:{}", bool_s(u.show_offhand));

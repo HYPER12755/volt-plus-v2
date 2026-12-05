@@ -9,6 +9,7 @@ use horizon_client::{
     Result,
     block_entity_anim::Ticker,
     items::ItemStack,
+    menu::Input,
     mobs::{
         Species,
         render::{PROFESSIONS, VILLAGER_TYPES},
@@ -52,7 +53,7 @@ pub(super) const HELP: &[&str] = &[
     "interact X Y Z [FACE]          right-click a block (open a door, chest, crafting table...)",
     "use-item [--hold S]            right-click with the held item (eat, drink, throw, draw a bow)",
     "select SLOT|ITEM               select a hotbar slot (1-9) or the hotbar slot holding ITEM",
-    "drop [all]                     drop one of the held item (all: the stack)",
+    "drop [all|inventory]           drop one of the held item (all: the stack; inventory: everything you carry)",
     "open-inventory                 open the inventory screen",
     "click-button LABEL             click a button of the open screen or menu by its label",
     "click-at X Y [right]           click at GUI pixel X Y of the window",
@@ -1486,6 +1487,47 @@ impl Game<'_> {
             }
             "drop" => {
                 self.playing()?;
+                if a.pos.first() == Some(&"inventory") {
+                    // Every occupied slot as one Throw — what Ctrl+Q does in the
+                    // inventory screen: no keep_inventory gate, no drop guard.
+                    if self.spectator() {
+                        return ok(json!({ "ok": true, "dropped": 0 }));
+                    }
+                    if self.carried.is_some() {
+                        return Err("you are carrying a stack; place or drop it first".into());
+                    }
+                    let mut dropped = 0;
+                    if self.remote.is_some() {
+                        // The server owns the inventory: only the slots its open
+                        // menu maps go out (a chest window has no armor row); the
+                        // server drops and corrects anything unpredicted.
+                        let menu = self.remote_menu().1;
+                        let mut ops: Vec<(Option<usize>, i32, Input)> = Vec::new();
+                        for s in (0..36).chain(500..505) {
+                            if self.slot_view(s).is_some()
+                                && Self::menu_slot_index(&menu, s).is_some()
+                            {
+                                ops.push((Some(s), 1, Input::Throw));
+                            }
+                        }
+                        dropped = ops.len();
+                        if !ops.is_empty() {
+                            self.remote_menu_ops(&ops);
+                        }
+                    } else {
+                        // One slot per session: a menu without it (a crafting
+                        // table's missing armor row) skips that stack instead
+                        // of aborting the whole dump.
+                        for s in (0..36).chain(500..505) {
+                            if self.slot_view(s).is_some()
+                                && self.menu_ops(&[(Some(s), 1, Input::Throw)])
+                            {
+                                dropped += 1;
+                            }
+                        }
+                    }
+                    return ok(json!({ "ok": true, "dropped": dropped }));
+                }
                 let all = a.pos.first() == Some(&"all");
                 let before = self.held().map(|s| self.stack_value(s));
                 if self.remote.is_some() {

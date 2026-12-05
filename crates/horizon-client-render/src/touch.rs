@@ -1094,15 +1094,15 @@ impl TouchControls {
             }
             return [0.0; 2];
         }
-        // Built-in Swipe-Through: release a built-in control when sliding off it onto
-        // another control (or off a swipeable control), and activate any control slid onto
-        // from another control (or any `swipeable` control).
+        // Built-in Swipe-Through: a control only activates when slid onto if its own
+        // placement is `swipeable` — a finger that started on another button must not
+        // wake it up (users disable Swipe per button and expect that to stick).
+        // A held control releases when it is itself `swipeable` and slid off, or when
+        // the finger lands on a control that *is* swipeable (a real swipe-through).
         // Skip built-in swipe activation while this finger is dragging a `Pass-Thru` custom button.
         let dragging_custom_passthrough =
             self.custom_fingers.contains_key(&id) && self.passthrough_fingers.contains(&id);
         if !self.in_menu && !dragging_custom_passthrough {
-            let started_on_ctrl =
-                self.ctrl_origin_fingers.contains(&id) || self.builtin_swipe_ctrl.contains_key(&id);
             let hit_ctrl = self.control_at(point);
             if let Some(old_c) = self.builtin_swipe_ctrl.get(&id).copied()
                 && old_c != Control::Sneak
@@ -1133,7 +1133,7 @@ impl TouchControls {
             }
             if let Some(c) = hit_ctrl
                 && c != Control::Move
-                && (started_on_ctrl || self.placement(c).swipeable)
+                && self.placement(c).swipeable
                 && self.builtin_swipe_ctrl.get(&id) != Some(&c)
                 && !self
                     .fingers
@@ -1178,13 +1178,15 @@ impl TouchControls {
                 }
             }
         }
-        let attack_look =
-            self.settings.attack_button_look && self.crosshair() && !self.inventory_mode;
+        // Holding the Attack *or* Use button must not freeze the camera: with
+        // "Look while attacking" on, both triggers keep producing look deltas
+        // (previously only Attack, and only in the Crosshair scheme).
+        let attack_look = self.settings.attack_button_look && !self.inventory_mode;
         let allow_origin_look = self.passthrough_fingers.contains(&id)
             || (attack_look
                 && matches!(
                     self.fingers.get(&id),
-                    Some((Role::Button(Button::RightTrigger), _))
+                    Some((Role::Button(Button::RightTrigger | Button::LeftTrigger), _))
                 ));
         if self.ctrl_origin_fingers.contains(&id) && !allow_origin_look {
             if let Some((_, previous)) = self.fingers.get_mut(&id) {
@@ -1232,7 +1234,11 @@ impl TouchControls {
             } else if (passthrough_at_point
                 && (matches!(role, Role::Button(_) | Role::Shield)
                     || self.passthrough_fingers.contains(&id)))
-                || (attack_look && matches!(role, Role::Button(Button::RightTrigger)))
+                || (attack_look
+                    && matches!(
+                        role,
+                        Role::Button(Button::RightTrigger | Button::LeftTrigger)
+                    ))
             {
                 let d = [point[0] - previous[0], point[1] - previous[1]];
                 *previous = point;

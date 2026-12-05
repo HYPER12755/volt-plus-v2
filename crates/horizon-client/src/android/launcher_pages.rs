@@ -1913,15 +1913,6 @@ impl Launcher {
         let label = ui.fit_text(Face::Medium, 11.0, &account_name, 45.0);
         ui.text(Face::Medium, 11.0, 49.0, 63.0, my3_text(), &label);
         self.targets.push((account_rect, Action::Account));
-        let discord_space = w - 378.0 - 8.0 - 218.0;
-        let discord_rect = if discord_space >= 104.0 {
-            [218.0, 11.0, discord_space.min(148.0), 34.0]
-        } else {
-            let max_disc = (w - 234.0).clamp(84.0, 136.0);
-            [118.0, 55.0, max_disc, 34.0]
-        };
-        button(&mut ui, &mut self.targets, discord_rect,
-            if top_compact { "Discord" } else { "Join our Discord" }, Action::Discord, false);
         if top_compact {
             let bg_w = 72.0;
             let inv_w = 72.0;
@@ -1955,26 +1946,21 @@ impl Launcher {
                 Action::ToggleHideUi,
                 false,
             );
-            let so_rect = if discord_space >= 104.0 {
-                [118.0, 55.0, 106.0, 34.0]
-            } else {
-                let x0 = discord_rect[0] + discord_rect[2] + 6.0;
-                let max_right = if top_compact {
-                    hide_ui_rect[0] - 6.0
-                } else {
-                    w - 12.0
-                };
-                let avail = (max_right - x0).max(74.0);
-                [x0.min(max_right - avail), 55.0, avail.min(106.0), 34.0]
-            };
-            button(
-                &mut ui,
-                &mut self.targets,
-                so_rect,
-                "Skin Online",
-                Action::OpenSkinOnline,
-                true,
+            // Skin Online sits beside the Profile badge as a matching dark box
+            // (same surface/border treatment, accent reserved for real CTAs).
+            let so_rect = [118.0, 54.0, 106.0, 36.0];
+            ui.rounded(so_rect[0], so_rect[1], so_rect[2], so_rect[3], 18.0, my3_surface());
+            ui.border(so_rect[0], so_rect[1], so_rect[2], so_rect[3], 18.0, my3_border());
+            let so_label = ui.fit_text(Face::Medium, 11.0, "Skin Online", so_rect[2] - 16.0);
+            ui.text(
+                Face::Medium,
+                11.0,
+                so_rect[0] + ((so_rect[2] - ui.measure(Face::Medium, 11.0, &so_label)) * 0.5).max(8.0),
+                so_rect[1] + 11.0,
+                my3_text(),
+                &so_label,
             );
+            self.targets.push((so_rect, Action::OpenSkinOnline));
         }
         let target_shift = if page == Page::Play { 0.0 } else { 1.0 };
         if horizon_client::ui_theme::motion::reduced_motion() {
@@ -1997,8 +1983,8 @@ impl Launcher {
             Page::Worlds,
             Page::Mods,
             Page::Packs,
-            Page::ControlsStudio,
             Page::Shaders,
+            Page::ControlsStudio,
             Page::Installed,
             Page::Replays,
             Page::Skins,
@@ -2802,7 +2788,8 @@ impl Launcher {
                 let max_snack_w = if show_corner_links {
                     (content_w - 224.0).max(120.0)
                 } else {
-                    content_w.max(160.0)
+                    // Keep the toast clear of the bottom-right Discord/GitHub chips.
+                    (content_w - 104.0).max(120.0)
                 };
                 ui.m3_snackbar_toast(
                     content_x,
@@ -2830,6 +2817,38 @@ impl Launcher {
                     Action::Discord,
                     false,
                 );
+            }
+        }
+
+        // Discord & GitHub quick links as icon-only chips pinned to the
+        // bottom-right, just above the nav dock. Pushed after every page target
+        // so `activate()`'s reverse scan lands here first. Skipped on Settings
+        // Overview, which already shows text GitHub/Discord links in this corner.
+        if !(page == Page::Settings
+            && self.catalog.settings_category == SettingsCategory::Overview)
+        {
+            let chip = 38.0;
+            let chip_y = nav_y - 44.0;
+            for (i, (icon, action)) in [
+                (Icon::Discord, Action::Discord),
+                (Icon::GitHub, Action::Repository),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let chip_x = w - 12.0 - chip - i as f32 * (chip + 8.0);
+                let r = [chip_x, chip_y, chip, chip];
+                ui.rounded(r[0], r[1], r[2], r[3], 10.0, my3_surface_high());
+                ui.border(r[0], r[1], r[2], r[3], 10.0, my3_border());
+                let isz = 20.0;
+                ui.icon(
+                    icon,
+                    r[0] + (chip - isz) * 0.5,
+                    r[1] + (chip - isz) * 0.5,
+                    isz,
+                    my3_text(),
+                );
+                self.targets.push((r, action));
             }
         }
 

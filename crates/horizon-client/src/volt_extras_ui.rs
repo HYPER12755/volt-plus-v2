@@ -248,6 +248,8 @@ fn base_mod_setting_rows(v: &VoltExtras, idx: u8) -> Vec<SettingRow> {
                 r_val("Low Durability Alert", "Red highlight threshold for damaged armor", low_txt),
                 r_val("Potion HUD Position", "Corner anchor for active effect timers", c.potion_anchor.label().to_owned()),
                 r_tog("Compact Potion Cards", "Slimmer icon + MM:SS cards for tight screens", c.potion_compact),
+                r_val("Armor Offset X", "Horizontal pixel offset from the anchor (issue 10)", format!("{}px", c.armor_x)),
+                r_val("Armor Offset Y", "Vertical pixel offset from the anchor (issue 10)", format!("{}px", c.armor_y)),
             ]
         }
         4 => {
@@ -1010,6 +1012,16 @@ pub fn click_mod_setting_row(v: &mut VoltExtras, idx: u8, row: usize) -> Option<
         }
         (3, 9) => v.uku_hud.potion_anchor = v.uku_hud.potion_anchor.next(),
         (3, 10) => v.uku_hud.potion_compact = !v.uku_hud.potion_compact,
+        (3, 11) => {
+            const X_STEPS: [i32; 9] = [0, 8, 16, 24, 32, -32, -24, -16, -8];
+            let cur = X_STEPS.iter().position(|&s| s == v.uku_hud.armor_x).unwrap_or(0);
+            v.uku_hud.armor_x = X_STEPS[(cur + 1) % X_STEPS.len()];
+        }
+        (3, 12) => {
+            const Y_STEPS: [i32; 9] = [0, 8, 16, 24, 32, -32, -24, -16, -8];
+            let cur = Y_STEPS.iter().position(|&s| s == v.uku_hud.armor_y).unwrap_or(0);
+            v.uku_hud.armor_y = Y_STEPS[(cur + 1) % Y_STEPS.len()];
+        }
 
 
         (4, 0) => v.trajectories.show_bow = !v.trajectories.show_bow,

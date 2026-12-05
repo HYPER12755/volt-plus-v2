@@ -154,6 +154,8 @@ pub enum Icon {
     Mouse,
     Music,
     Download,
+    Discord,
+    GitHub,
 }
 
 struct Fonts {
@@ -773,6 +775,25 @@ fn icon_hit(icon: Icon, u: f32, v: f32) -> bool {
             let head_l = seg_dist(u, v, 0.32, 0.48, 0.50, 0.66) <= 0.048;
             let head_r = seg_dist(u, v, 0.68, 0.48, 0.50, 0.66) <= 0.048;
             tray_l || tray_r || tray_b || stem || head_l || head_r
+        }
+        Icon::Discord => {
+            // Clyde face: rounded chat-blob with two eye holes and small feet.
+            let du = (u - 0.50) / 0.33;
+            let dv = (v - 0.50) / 0.27;
+            let body = du * du + dv * dv <= 1.0;
+            let foot_l = ((u - 0.33).powi(2) + (v - 0.76).powi(2)).sqrt() <= 0.10;
+            let foot_r = ((u - 0.67).powi(2) + (v - 0.76).powi(2)).sqrt() <= 0.10;
+            let eye_l = ((u - 0.38).powi(2) + (v - 0.47).powi(2)).sqrt() <= 0.065;
+            let eye_r = ((u - 0.62).powi(2) + (v - 0.47).powi(2)).sqrt() <= 0.065;
+            (body || foot_l || foot_r) && !(eye_l || eye_r)
+        }
+        Icon::GitHub => {
+            // Simplified Octocat: round head, two ear spikes, and a tail curl.
+            let head = ((u - 0.47).powi(2) + (v - 0.58).powi(2)).sqrt() <= 0.27;
+            let ear_l = seg_dist(u, v, 0.30, 0.42, 0.25, 0.12) <= 0.07;
+            let ear_r = seg_dist(u, v, 0.64, 0.42, 0.69, 0.12) <= 0.07;
+            let tail = seg_dist(u, v, 0.70, 0.70, 0.90, 0.88) <= 0.06;
+            head || ear_l || ear_r || tail
         }
     }
 }

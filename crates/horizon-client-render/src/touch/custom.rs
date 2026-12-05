@@ -490,6 +490,19 @@ impl TouchControls {
                 | "action:key.pickItem"
         ) || Self::is_instant_custom_token(tok)
     }
+    /// Tokens that mean "attack" or "use/place": with "Look while attacking" on,
+    /// buttons bound to these keep the camera live while held (issue 2/5).
+    fn is_attack_look_token(tok: &str) -> bool {
+        matches!(
+            tok,
+            "key.mouse.left"
+                | "key.mouse.right"
+                | "key.attack"
+                | "key.use"
+                | "action:key.attack"
+                | "action:key.use"
+        )
+    }
     fn activate_custom_button_at(
         &mut self,
         id: u64,
@@ -630,6 +643,24 @@ impl TouchControls {
             return true;
         }
 
+        // Holding a custom Attack/Use button (PRI/SEC, imported layouts) must not
+        // freeze the camera either: with "Look while attacking" on, those tokens
+        // behave like Pass-Thru so dragging keeps turning the view — otherwise a
+        // non-passthrough attack button locks the screen for the whole hold.
+        let attack_like = active.iter().any(|t| {
+            matches!(
+                t.as_str(),
+                "key.mouse.left"
+                    | "key.mouse.right"
+                    | "key.attack"
+                    | "key.use"
+                    | "action:key.attack"
+                    | "action:key.use"
+            )
+        });
+        let allow_look = placement.passthrough
+            || (attack_like && self.settings.attack_button_look && !self.inventory_mode);
+
         let mut to_emit = Vec::with_capacity(active.len());
         for tok in &active {
             let is_repeatable_click = Self::is_repeatable_click_token(tok);
@@ -643,7 +674,7 @@ impl TouchControls {
         self.custom_fingers.insert(id, active);
         self.custom_events.extend(to_emit);
 
-        if placement.passthrough && !self.in_menu {
+        if allow_look && !self.in_menu {
             self.passthrough_fingers.insert(id);
             if !self
                 .fingers
@@ -715,8 +746,6 @@ impl TouchControls {
         let dist = (point[0] - prev[0]).hypot(point[1] - prev[1]);
         let steps = ((dist / 0.015).ceil() as usize).clamp(1, 12);
         let mut swiped_any = false;
-        let started_on_custom =
-            self.ctrl_origin_fingers.contains(&id) || self.custom_swipe_btn.contains_key(&id);
 
         for step in 1..=steps {
             let frac = step as f32 / steps as f32;
@@ -745,8 +774,18 @@ impl TouchControls {
                 });
                 let new_swipeable = hit.is_some_and(|idx| self.custom_placement(idx).swipeable);
                 let switched_to_other = hit.is_some();
-                let left_non_passthrough =
-                    !is_sneak_btn && !old_placement.passthrough && !old_placement.toggleable;
+                // Attack/Use-like buttons with "Look while attacking" keep holding
+                // while the finger drifts into empty space (builtin Attack does the
+                // same); they only release on a real swipe-through or on lift.
+                let old_attack_look = self.settings.attack_button_look
+                    && !self.inventory_mode
+                    && self.settings.custom_buttons.get(old_idx).is_some_and(|b| {
+                        b.active_tokens().iter().any(|t| Self::is_attack_look_token(t))
+                    });
+                let left_non_passthrough = !is_sneak_btn
+                    && !old_placement.passthrough
+                    && !old_placement.toggleable
+                    && !old_attack_look;
                 if switched_to_other || old_placement.swipeable || new_swipeable || left_non_passthrough {
                     self.release_custom_finger_key(id);
                     self.custom_swipe_btn.remove(&id);
@@ -754,10 +793,12 @@ impl TouchControls {
                 }
             }
 
-            // 2. Activate a custom button when sliding onto it (either from another control
-            //    started by this finger, or onto any button marked `swipeable`).
+            // 2. Activate a custom button when sliding onto it — only if that button
+            //    is itself marked `swipeable`. Starting on another button must not
+            //    wake a Swipe: OFF button up (dragging one button onto another
+            //    should not auto-activate it).
             if let Some(idx) = hit
-                && (started_on_custom || self.custom_placement(idx).swipeable)
+                && self.custom_placement(idx).swipeable
                 && self.custom_swipe_btn.get(&id) != Some(&idx)
             {
                 if self.custom_fingers.contains_key(&id) {

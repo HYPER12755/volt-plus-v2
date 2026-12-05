@@ -720,6 +720,10 @@ impl Game<'_> {
             (UkuAnchor::Top, UkuSide::Left) => (6.0, 28.0),
             (UkuAnchor::Top, UkuSide::Right) => ((wi as f32) - panel_w - 6.0, 28.0),
         };
+        // Fine x/y placement on top of the anchor (issue 10), clamped so the
+        // panel can never leave the screen entirely.
+        let px = (px + cfg.armor_x as f32).clamp(0.0, (wi as f32 - panel_w).max(0.0));
+        let py = (py + cfg.armor_y as f32).clamp(0.0, (hi as f32 - panel_h).max(0.0));
 
         match cfg.box_style {
             UkuStyle::Hotbar => {

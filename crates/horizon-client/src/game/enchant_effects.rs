@@ -648,6 +648,13 @@ impl Game<'_> {
                 }
             }
         }
+        if ignite.is_none()
+            && bow.enchantments().iter().any(|(id, _)| id.ends_with(":flame"))
+        {
+            // Flame's data file may be absent or lack the ignite effect:
+            // vanilla still burns the arrow for 100 seconds.
+            return Some(100.0);
+        }
         ignite
     }
     /// Soul Speed (`data/minecraft/enchantment/soul_speed.json`), the parts of

@@ -929,6 +929,10 @@ impl Game<'_> {
             self.pad
                 .touch_ui
                 .sync_viewport_cursor(&mut self.cursor, [b.width, b.height]);
+            // Open the virtual mouse at the screen centre (Zalith-style) so it
+            // never inherits a stale corner position from a previous session.
+            self.cursor = (b.width * 0.5, b.height * 0.5);
+            self.pad.touch_ui.cancel_relative();
         }
     }
 
