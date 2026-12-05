@@ -2141,6 +2141,10 @@ struct Game<'a> {
     rest_loader: Option<WorldRestLoader>,
     pending_entry: Option<PendingWorldEntry>,
     world_loader: Option<world_loading::WorldLoader>,
+    /// When the screen over the world being opened first drew (Nexora's
+    /// loading picture): its bar creeps up from there while nothing reports
+    /// a progress of its own.
+    join_screen_at: Option<Instant>,
     /// `DebugEntryChunkGeneration`'s `lastPos` and `result`: F3's `Density` line is sampled
     /// again only when the feet block (or the dimension) changes.
     debug_density: RefCell<debug_keys::DensityCache>,
@@ -6893,6 +6897,15 @@ impl Game<'_> {
         }
         if self.remote.is_some() {
             self.tick_remote()?;
+            // LevelLoadingScreen.tick: `RemotePlayer` too.
+            self.loading_progress = if self.remote_loading() {
+                horizon_client::level_loading::smooth(
+                    self.loading_progress,
+                    self.level_load_progress(),
+                )
+            } else {
+                0.0
+            };
             return Ok(());
         }
         // LevelLoadingScreen.tick.
@@ -8115,6 +8128,24 @@ impl Game<'_> {
         batch
     }
     fn hud_layers(&mut self, size: [u32; 2]) -> HudBatch {
+        // A Nexora title's screens: every button is crystal red while they draw
+        // (`ui::NexoraLook`), and the line down the left edge goes over them.
+        let nexora_menu = self.title.as_ref().is_some_and(|t| t.nexora)
+            && horizon_client::nexora::clips().is_some();
+        let _look = horizon_client::ui::NexoraLook::enter(nexora_menu);
+        let mut batch = self.hud_layers_inner(size, nexora_menu);
+        // The line goes over the title's screens, not over the loading picture
+        // it holds at 100 % or the reveal that follows it.
+        let nexora_title = self.nexora.as_ref().is_some_and(|state| {
+            matches!(state.phase, horizon_client::nexora::title::Phase::Title)
+        });
+        if nexora_menu && nexora_title {
+            horizon_client::ui::nexora_edge_line(&mut batch, &self.gui.atlas);
+        }
+        batch
+    }
+
+    fn hud_layers_inner(&mut self, size: [u32; 2], nexora_menu: bool) -> HudBatch {
         let margins = self.hud_safe_margins();
         let mut batch = HudBatch::new(size);
         batch.glint_alpha = self.glint_frame.alpha;
@@ -8131,8 +8162,6 @@ impl Game<'_> {
         }
         // Draw the same continuous Nexora video behind all title-owned
         // screens, before Options/Mods return early. Never cover a live world.
-        let nexora_menu = self.title.as_ref().is_some_and(|t| t.nexora)
-            && horizon_client::nexora::clips().is_some();
         let nexora_main = nexora_menu && self.screen == Screen::Playing
             && self.title.as_ref().is_some_and(|t| t.is_main());
         if nexora_menu {
@@ -8187,6 +8216,14 @@ impl Game<'_> {
             for found in title.lan_found_narrations((w, h)) {
                 self.say_system_queued(&found);
             }
+        }
+        if self.pending_entry.is_some()
+            || self.world_loader.is_some()
+            || self.integrated_starting.is_some()
+        {
+            // A world is joining: the join screen, never the title screen.
+            self.join_screen(&mut batch, None);
+            return batch;
         }
         if self.title.is_some() {
             // TitleScreen.extractRenderState, then ToastManager over it: vanilla
@@ -11660,12 +11697,33 @@ impl Game<'_> {
         }
         self.nexora_customize = None;
     }
+    /// The loading picture's "Nexora: ON" pill was tapped while the picture
+    /// holds at 100 % before the reveal: Nexora goes off for this run and
+    /// Horizon's title takes over at once.
+    fn nexora_off(&mut self) {
+        horizon_client::nexora::set_enabled(false);
+        if let Some(title) = &mut self.title {
+            title.nexora = false;
+        }
+        self.nexora_left_title();
+    }
+    /// Whether the loading picture (with its "Nexora: ON" pill) is what
+    /// Nexora's title is drawing right now: the moment at 100 % before the
+    /// reveal.
+    fn nexora_picture_held(&self) -> bool {
+        horizon_client::nexora::enabled()
+            && self
+                .nexora
+                .as_ref()
+                .is_some_and(|state| matches!(state.phase, horizon_client::nexora::title::Phase::Finish { .. }))
+    }
     fn title_action(&mut self, event_loop: &dyn EventLoopCtl, action: Action) -> Result<()> {
         match action {
             // A splitscreen player's title never ends the process (P1's does).
             Action::Quit if self.options.split_guest => {}
             Action::Quit => crate::game::exit_app(event_loop),
             Action::Options => self.open_options(true),
+            Action::NexoraBoost => self.open_options_at(true, horizon_client::options_ui::Page::Video),
             Action::Customize => {
                 // Nexora's Customize panel, over the title.
                 self.nexora_customize = Some(horizon_client::nexora::customize::Panel::new());
@@ -11725,6 +11783,9 @@ impl Game<'_> {
             return Ok(());
         }
         world_loading::world_data_used();
+        // From here on the window shows the join screen, not the title the
+        // world was picked on.
+        self.present_join_frame();
         if self.defer_world_entry(PendingWorldEntry::Local {
             folder: folder.to_owned(),
             name: name.map(str::to_owned),
@@ -13681,6 +13742,8 @@ impl Game<'_> {
                 {
                     ItemPose::Stab
                 }
+                // Built in: the mace is a hammer, and swings like one.
+                "minecraft:mace" => ItemPose::Smash,
                 _ => ItemPose::Swing,
             };
             let mut m = to_world
@@ -14876,10 +14939,69 @@ impl Game<'_> {
             scaled: false,
         });
     }
+    /// The screen over a world that is opening, in place of the old title
+    /// screen and the level loading screens: Nexora's loading picture with
+    /// the bar at `progress`, or creeping up from the time the world began
+    /// to open while nothing reports a progress of its own; without Nexora,
+    /// the level loading screen.
+    fn join_screen(&mut self, batch: &mut HudBatch, progress: Option<f32>) {
+        if horizon_client::nexora::enabled() && horizon_client::nexora::loading::available() {
+            let at = *self.join_screen_at.get_or_insert_with(Instant::now);
+            let crept = 0.06 + 0.86 * (1.0 - (-at.elapsed().as_secs_f32() / 7.0).exp());
+            let fraction = progress.map_or(crept, |p| p.clamp(0.0, 1.0));
+            horizon_client::nexora::loading::draw_join(batch, &self.gui.atlas, fraction);
+        } else if let Some(loader) = &self.rest_loader {
+            horizon_client::level_loading::draw_progress(
+                batch,
+                &self.gui.atlas,
+                loader.progress.line(),
+                loader.progress.fraction(),
+            );
+        } else {
+            horizon_client::level_loading::draw_progress(
+                batch,
+                &self.gui.atlas,
+                &horizon_client::lang::get_or("horizon.loading.opening_world", "Opening world"),
+                progress.unwrap_or(0.0),
+            );
+        }
+    }
+    /// The join screen as a frame of its own, or `None` without a renderer.
+    fn join_loading_hud(&mut self, size: [u32; 2], progress: Option<f32>) -> Option<HudBatch> {
+        let mut hud = HudBatch::new(size);
+        self.join_screen(&mut hud, progress);
+        Some(hud)
+    }
+    /// Presents the join screen at once, before the work that opens a world
+    /// blocks the loop (`join_world_rest`, the world's own loader): the old
+    /// title screen must not be what stays in the window while the world
+    /// joins.
+    pub(super) fn present_join_frame(&mut self) {
+        let Some(size) = self
+            .renderer
+            .as_ref()
+            .map(|r| [r.config.width, r.config.height])
+        else {
+            return;
+        };
+        let Some(hud) = self.join_loading_hud(size, None) else {
+            return;
+        };
+        if let Some(renderer) = &mut self.renderer {
+            let _ = renderer.render(&loading_frame(&hud));
+        }
+    }
+
     fn render(&mut self) -> Result<bool> {
         #[cfg(target_os = "android")]
         if self.renderer.as_ref().is_some_and(|r| r.suspended) {
             return Ok(false);
+        }
+        if self.integrated_starting.is_none()
+            && self.world_loader.is_none()
+            && self.pending_entry.is_none()
+        {
+            self.join_screen_at = None;
         }
         #[cfg(target_os = "android")]
         let device_preferences = crate::device_runtime::preferences();
@@ -14903,6 +15025,16 @@ impl Game<'_> {
             horizon_client::widgets::begin_screen(|| {
                 screen_info::level_loading(progress, &screen_info::tr)
             });
+            let size = self
+                .renderer
+                .as_ref()
+                .map(|r| [r.config.width, r.config.height]);
+            if let Some(size) = size
+                && let Some(hud) = self.join_loading_hud(size, progress)
+                && let Some(renderer) = &mut self.renderer
+            {
+                return renderer.render(&loading_frame(&hud));
+            }
             if let Some(renderer) = &mut self.renderer {
                 let mut hud = HudBatch::new([renderer.config.width, renderer.config.height]);
                 let (w, h) = (hud.width, hud.height);
@@ -14934,6 +15066,18 @@ impl Game<'_> {
                 return renderer.render(&loading_frame(&hud));
             }
             return Ok(false);
+        }
+        if self.world_loader.is_some() {
+            let size = self
+                .renderer
+                .as_ref()
+                .map(|r| [r.config.width, r.config.height]);
+            if let Some(size) = size
+                && let Some(hud) = self.join_loading_hud(size, None)
+                && let Some(renderer) = &mut self.renderer
+            {
+                return renderer.render(&loading_frame(&hud));
+            }
         }
         if let Some(loader) = &self.world_loader {
             // The world opens before its LevelLoadingScreen has progress;
@@ -14984,17 +15128,20 @@ impl Game<'_> {
             return Ok(false);
         }
         if self.pending_entry.is_some() {
-            if let (Some(renderer), Some(loader)) = (&mut self.renderer, &self.rest_loader) {
-                horizon_client::widgets::begin_screen(|| {
-                    screen_info::level_loading(Some(loader.progress.fraction()), &screen_info::tr)
-                });
-                let mut hud = HudBatch::new([renderer.config.width, renderer.config.height]);
-                horizon_client::level_loading::draw_progress(
-                    &mut hud,
-                    &self.gui.atlas,
-                    loader.progress.line(),
-                    loader.progress.fraction(),
-                );
+            // The world is opening: the join screen covers the frame, and
+            // never leaves the title screen standing in the window.
+            let fraction = self.rest_loader.as_ref().map(|l| l.progress.fraction());
+            horizon_client::widgets::begin_screen(|| {
+                screen_info::level_loading(fraction, &screen_info::tr)
+            });
+            let size = self
+                .renderer
+                .as_ref()
+                .map(|r| [r.config.width, r.config.height]);
+            if let Some(size) = size
+                && let Some(hud) = self.join_loading_hud(size, fraction)
+                && let Some(renderer) = &mut self.renderer
+            {
                 return renderer.render(&loading_frame(&hud));
             }
             return Ok(false);
@@ -16730,6 +16877,7 @@ impl ApplicationHandler for Game<'_> {
             self.previous = Instant::now();
             return;
         }
+        launch_step("loading:renderer");
         if self.window.is_some() {
             return;
         }
@@ -17265,6 +17413,20 @@ impl Game<'_> {
                 return;
             };
             self.pad.touch.viewport(size.width, size.height);
+            // The loading picture's pill, while the picture holds at 100 %
+            // before the reveal: it turns Nexora off.
+            if touch.phase == TouchPhase::Started && self.nexora_picture_held() {
+                let b = HudBatch::new([size.width, size.height]);
+                if horizon_client::nexora::loading::pill_hit(
+                    b.width,
+                    b.height,
+                    touch.location.x as f32 / b.scale,
+                    touch.location.y as f32 / b.scale,
+                ) {
+                    self.nexora_off();
+                    return;
+                }
+            }
             if self.screen == Screen::Options
                 && self.options_waiting_for_key()
                 && !self.pad.touch_ui.virtual_mouse
@@ -18314,6 +18476,25 @@ impl Game<'_> {
                     button: MouseButton::Left,
                     ..
                 } if self.title.is_some() && state == ElementState::Pressed => {
+                    // The loading picture's pill, while the picture holds at
+                    // 100 % before the reveal: it turns Nexora off.
+                    if self.nexora_picture_held() {
+                        let size = self
+                            .renderer
+                            .as_ref()
+                            .map(|r| [r.config.width, r.config.height])
+                            .unwrap_or([1, 1]);
+                        let b = HudBatch::new(size);
+                        if horizon_client::nexora::loading::pill_hit(
+                            b.width,
+                            b.height,
+                            self.cursor.0,
+                            self.cursor.1,
+                        ) {
+                            self.nexora_off();
+                            return Ok(());
+                        }
+                    }
                     // Nexora's Customize panel takes the press; the reveal's skips it.
                     if let Some(panel) = self.nexora_customize.as_mut() {
                         if panel.click(self.cursor.0, self.cursor.1) {
@@ -19155,6 +19336,11 @@ impl Game<'_> {
         // open, after the key's own effects (`KeyboardHandler.charTyped`).
         self.screen_chars_typed(typed.as_deref());
         if let Err(e) = result {
+            // A frame that failed (a lost device, a surface that would not come back)
+            // ended the run: the launcher keeps the shader-launch marker, so a pack still
+            // inside its first frames is blamed as it is for a process death.
+            #[cfg(target_os = "android")]
+            horizon_client::android_runtime::note_game_ended_badly();
             self.error = Some(e);
             self.exit_on_error(event_loop);
         }
@@ -19163,9 +19349,16 @@ impl Game<'_> {
     pub(super) fn shut_down(&mut self) {
         // A clean shutdown, not a crash: the shader-launch guard must not read the marker
         // left for this launch as one next time. A driver or kernel kill never gets here.
+        // A run a failed frame or a panic ended is not a clean one: its marker stays, so
+        // that a pack still inside its first frames is blamed as it is for a process death.
         #[cfg(target_os = "android")]
         if let Some(home) = Self::options_path().parent() {
-            horizon_client::shader_guard::clear_pending(home);
+            if horizon_client::android_runtime::game_ended_badly() {
+                horizon_client::shader_guard::launch_step(home, "ended:error");
+            } else {
+                horizon_client::shader_guard::launch_clean(home);
+                horizon_client::shader_guard::clear_pending(home);
+            }
         }
         self.pad_close_output();
         if let Err(e) = self.save_for_exit() {
@@ -19346,6 +19539,7 @@ impl<'a> Game<'a> {
             rest_loader: None,
             pending_entry: None,
             world_loader: None,
+            join_screen_at: None,
             debug_density: RefCell::default(),
             pending_pack_reload: false,
             pack_folder: None,
@@ -20500,13 +20694,19 @@ fn load_resources(
     progress: &Progress,
     publish: &mut dyn FnMut(UiResources, &std::path::Path),
 ) -> Result<Loaded> {
+    launch_step("loading:resources");
     let threads = if cfg!(target_os = "android") && settings.horizon.workers == 0 {
         std::thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(1).clamp(2, 6))
     } else {
         settings.horizon.worker_threads()
     };
     horizon_client::sprites::set_texture_budget(settings.horizon.texture_budget_mib);
-    horizon_client::sprites::set_labpbr_maps(shader_packs::picks_native_pack(settings));
+    // Only a native pack's material stage reads the LabPBR maps, and Mobile Shader
+    // Compatibility runs no pack stage at all: without one they cost neither loading time
+    // nor video memory, and the pack is not even opened to ask.
+    let labpbr = !(cfg!(target_os = "android") && horizon_client::android_runtime::shader_compat())
+        && shader_packs::picks_native_pack(settings);
+    horizon_client::sprites::set_labpbr_maps(labpbr);
     // Stage A: the menu bundle (atlas and panorama). With a loading screen it is
     // published at once so the title screen can appear while the world bundle
     // loads; the synchronous launch instead carries it in `Loaded`.
@@ -21280,7 +21480,8 @@ fn start_game<'a>(
                         std::env::current_dir()?.join("saves"),
                         &game.options.resources,
                     )
-                    .with_user(|| game.options.player_name()),
+                    .with_user(|| game.options.player_name())
+                    .when_nexora(),
                 );
                 game.pending_entry = Some(PendingWorldEntry::Local {
                     folder,
@@ -21297,7 +21498,8 @@ fn start_game<'a>(
                 std::env::current_dir()?.join("saves"),
                 &game.options.resources,
             )
-            .with_user(|| game.options.player_name());
+            .with_user(|| game.options.player_name())
+            .when_nexora();
             title.last_server = game.settings.file.string("lastServer");
             title.skip_multiplayer_warning = game.settings.file.bool("skipMultiplayerWarning");
             // Gui.addInitialScreens: the accessibility onboarding comes first.
@@ -21339,6 +21541,17 @@ fn exit_app(events: &dyn event_loop::EventLoopCtl) {
     events.exit();
     #[cfg(target_os = "android")]
     let _ = events;
+}
+
+/// Names the step a launch is in, beside the shader-pack marker: a process that dies
+/// leaves it for the next launcher start, the only witness there is. Android only.
+fn launch_step(step: &str) {
+    #[cfg(target_os = "android")]
+    if let Some(home) = Game::options_path().parent() {
+        horizon_client::shader_guard::stage(home, step);
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = step;
 }
 /// The window system ended the event loop with a failure (on Linux, a compositor dropping the
 /// connection after a protocol error) while fullscreen was on: the next start opens windowed, so a
@@ -21555,6 +21768,7 @@ impl Loading {
             }
             return;
         }
+        launch_step("loading:renderer");
         if self.window.is_some() {
             return;
         }
@@ -22010,6 +22224,7 @@ impl Loading {
         }
     }
     fn finish(&mut self, mut loaded: Loaded) -> Result<Option<split::Split<'static>>> {
+        launch_step("loading:world");
         let handoff_at = Instant::now();
         let mut options = self.options.take().ok_or("loading already finished")?;
         options.resources = loaded.root.clone();
@@ -22143,6 +22358,9 @@ impl Loading {
         let game_ms = game_at.elapsed().as_millis();
         game.window = Some(window);
         game.renderer = Some(renderer);
+        // The world renderer is its own: Nexora's loading picture goes up to
+        // it again when a world opens on it.
+        horizon_client::nexora::loading::reset_upload();
         game.world_renderer_ready = true;
         game.fullscreen = self.fullscreen;
         game.panorama_rotation = self.panorama_rotation;
@@ -22213,10 +22431,12 @@ impl ApplicationHandler for App {
             Failed(Box<dyn std::error::Error>),
         }
         #[cfg(target_os = "android")]
-        if matches!(self, App::Loading(loading) if loading.renderer.as_ref().is_some_and(|r| r.suspended))
+        if matches!(self, App::Loading(loading) if loading.renderer.as_ref().is_some_and(|r| r.suspended && !r.surface_retry_pending()))
         {
             // A ready worker must not recreate a surface while Android owns
-            // no native window. Its messages stay queued until resumed.
+            // no native window. Its messages stay queued until resumed. A
+            // window the driver only refused a surface for is not that: it is
+            // still being asked for.
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
         }
@@ -22276,26 +22496,52 @@ impl ApplicationHandler for App {
         }
     }
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        // A run that ends on an error is not a clean one, whatever ended it (a failed
+        // frame, a surface that would not come back, the loading screen giving up): the
+        // shader-launch guard keeps its marker for the launcher, as it does for a process
+        // that died. Noted before `shut_down` reads it.
+        #[cfg(target_os = "android")]
+        {
+            let error = match self {
+                App::Ready(game) => game.host.error.as_ref(),
+                App::Loading(loading) => loading.error.as_ref(),
+            };
+            if error.is_some() {
+                horizon_client::android_runtime::note_game_ended_badly();
+            }
+        }
         if let App::Ready(game) = self {
             game.exiting(event_loop);
         }
         #[cfg(target_os = "android")]
         {
+            // Let the GPU finish what it has, but never for ever: a GPU that hangs on a
+            // frame (a pack's first draw, say) would hold the exit here, Android would kill
+            // a process that stops answering, and the launcher would never come back. Two
+            // seconds is long enough for a frame that is still going; a lost device has
+            // nothing to wait for.
+            let drain = |renderer: &mut horizon_client::gfx::Renderer| {
+                renderer.suspend_surface();
+                if renderer.device_lost() {
+                    return;
+                }
+                let _ = renderer.device.poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(Duration::from_secs(2)),
+                });
+            };
             match self {
                 App::Ready(game) => {
                     if let Some(renderer) = &mut game.host.renderer {
-                        renderer.suspend_surface();
-                        let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+                        drain(renderer);
                     }
                 }
                 App::Loading(loading) => {
                     if let Some(renderer) = &mut loading.renderer {
-                        renderer.suspend_surface();
-                        let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+                        drain(renderer);
                     }
                     if let Some(renderer) = &mut loading.prepared_renderer {
-                        renderer.suspend_surface();
-                        let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+                        drain(renderer);
                     }
                 }
             }

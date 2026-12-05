@@ -621,8 +621,12 @@ impl Launcher {
             }
         });
         let mut catalog = Catalog::new(&home);
+        // Whether the status line is still the generic "the last session ended without a
+        // clean exit" text, which a more specific account of that run may replace.
+        let mut generic_unclean_status = false;
         if crate::diagnostics::previous_unclean(&home) {
             catalog.status = crate::diagnostics::summary(&home);
+            generic_unclean_status = true;
         }
         let native_notice = home.join("native/notice");
         if let Ok(notice) = std::fs::read_to_string(&native_notice) {
@@ -630,6 +634,7 @@ impl Launcher {
             let trimmed = notice.trim();
             if !trimmed.is_empty() {
                 catalog.status = trimmed.to_owned();
+                generic_unclean_status = false;
             }
         }
         horizon_client::android_runtime::graphics_startup::configure(home.clone());
@@ -641,6 +646,7 @@ impl Launcher {
                     log::warn!("Could not save graphics recovery choice: {error}");
                 }
                 catalog.status = "Previous Vulkan startup was interrupted. Using Vulkan compatibility; you can change Rendering mode in Settings.".into();
+                generic_unclean_status = false;
             }
             horizon_client::android_runtime::graphics_startup::RecoveryAction::OpenGlFallback => {
                 catalog.config.renderer = crate::catalog::RendererMode::OpenGl;
@@ -648,6 +654,7 @@ impl Launcher {
                     log::warn!("Could not save graphics recovery choice: {error}");
                 }
                 catalog.status = "Vulkan startup was interrupted repeatedly on this GPU. Switched to OpenGL ES for stability; you can change Rendering mode in Settings.".into();
+                generic_unclean_status = false;
             }
         }
         // A shader pack that killed the previous game start is turned off here instead
@@ -733,6 +740,39 @@ impl Launcher {
                 catalog.status = format!(
                     "Shader pack '{pack}' closed the game {stage}, so it stays off. To keep it on, turn off Turn Off Heavy Packs in Settings. Mobile Shader Compatibility is on; pick a pack in Shaders to try one (the same pack included).{why} The report is on your clipboard."
                 );
+            }
+        }
+        // A run that did not return normally leaves the step it was in whether or not a
+        // marker was left to hold it: the marker is gone once a pack has drawn its first
+        // frames, and a run that dies while loading has not reached the pack yet. The same
+        // report, without turning anything off.
+        if last_run_report.is_none()
+            && crate::diagnostics::previous_unclean(&home)
+            && let Some((pack, step)) = horizon_client::shader_guard::last_launch(&shader_home)
+            && !pack.is_empty()
+        {
+            let report = format!(
+                "renderer: {}\n{}",
+                catalog.config.renderer.label(),
+                horizon_client::shader_guard::crash_report(&home, &pack, &step)
+            );
+            {
+                use horizon_client::clipboard::Clipboard;
+                let mut board = horizon_client::clipboard::SystemClipboard::default();
+                board.set(&report);
+            }
+            last_run_report = Some(report.lines().map(str::to_owned).collect());
+            let why = match horizon_client::shader_guard::last_exit(&home) {
+                Some(why) => format!(" Android reports: {why}."),
+                None => String::new(),
+            };
+            log::warn!("shader pack {pack}: the last game run ended without a clean exit at step {step}{why}");
+            if generic_unclean_status {
+                catalog.status = format!(
+                    "The last game run ended without a clean exit {} with shader pack '{pack}'.{why} The report is on your clipboard and under Last run.",
+                    horizon_client::shader_guard::stage_label(&step)
+                )
+                .into();
             }
         }
         crate::configure_input_mode(catalog.config.input_host);
@@ -1077,9 +1117,35 @@ impl Launcher {
                 self.game = Some(game);
             }
             Err(_) => {
-                let msg = "Game stopped unexpectedly (recovered safely). If Play closed on Vulkan, switch Renderer to OpenGL in Settings > Video.".to_owned();
+                // Read before the game is dropped: a panic in its `Drop` would
+                // become the last panic on record, and this is the one that
+                // stopped the run.
+                let report_note = if horizon_client::shader_guard::pending(
+                    &self.catalog.config.game_home(&self.home),
+                )
+                .is_some()
+                {
+                    " Its report is under Last run and on your clipboard."
+                } else {
+                    ""
+                };
+                let msg = match horizon_client::shader_guard::last_panic(&self.home) {
+                    Some(panic) => format!(
+                        "Game stopped on: {panic} (recovered safely).{report_note} If Play closed on Vulkan, switch Renderer to OpenGL in Settings > Video."
+                    ),
+                    None => "Game stopped unexpectedly (recovered safely). If Play closed on Vulkan, switch Renderer to OpenGL in Settings > Video.".to_owned(),
+                };
                 log::error!("Horizon: {msg}");
+                // A panic is not a clean return: a shader pack still inside its first
+                // frames stays blamed for it (`restore_launcher`).
+                horizon_client::android_runtime::note_game_ended_badly();
                 horizon_client::android_runtime::return_to_launcher();
+                // The stopped game still holds the window's surface until it is
+                // dropped, and `restore_launcher` opens the launcher's own on the
+                // same window: dropping it first keeps the driver from refusing
+                // that surface (`ERROR_NATIVE_WINDOW_IN_USE_KHR`), which ended the
+                // process on its way back to the launcher instead of showing this.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(game)));
                 self.restore_launcher(events);
                 self.fail(msg);
             }
@@ -1097,9 +1163,58 @@ impl Launcher {
             }));
         }
         self.invalidate_settings_cache();
-        // The game returned normally (or recovered from a panic), so a pending
-        // shader-launch marker no longer means a crash: do not turn the pack off.
-        horizon_client::shader_guard::clear_pending(&self.catalog.config.game_home(&self.home));
+        // The game returned normally, so a pending shader-launch marker no longer means a
+        // crash: do not turn the pack off. A run that ended with an error or a panic did
+        // not return normally: its marker stays, and the next start turns the pack off and
+        // says where it stopped, as it does for a process the driver killed.
+        let shader_home = self.catalog.config.game_home(&self.home);
+        if horizon_client::android_runtime::take_game_ended_badly() {
+            horizon_client::shader_guard::launch_step(&shader_home, "ended:badly");
+            if let Some((pack, stage)) = horizon_client::shader_guard::pending(&shader_home) {
+                // Blocked now, so that pressing Play again in this session does not repeat
+                // it; the marker is left for the next start, which puts the report on the
+                // clipboard and the screen.
+                let guarded = self.catalog.config.shader_pack_guard;
+                if guarded {
+                    horizon_client::shader_guard::block(&shader_home, &pack);
+                }
+                self.catalog.status = format!(
+                    "The game stopped {} with shader pack '{pack}'. Its report is on your clipboard and under Last run{}.",
+                    horizon_client::shader_guard::stage_label(&stage),
+                    if guarded {
+                        ", and the pack stays off until you pick it again"
+                    } else {
+                        ""
+                    }
+                )
+                .into();
+                // The report is on the clipboard and under Last run now, not only at the
+                // next start: what stopped a run is worth reading while it is still the
+                // thing on the screen. Its log is this run's own, which is still being
+                // written (the profile's, or the launcher's when they are the same).
+                let log = [shader_home.join("logs/latest.log"), self.home.join("logs/latest.log")]
+                    .iter()
+                    .find_map(|path| crate::diagnostics::tail(path, 1024 * 1024).ok())
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+                let report = format!(
+                    "renderer: {}\n{}",
+                    self.catalog.config.renderer.label(),
+                    horizon_client::shader_guard::stopped_run_report(
+                        &self.home, &pack, &stage, log
+                    )
+                );
+                {
+                    use horizon_client::clipboard::Clipboard;
+                    let mut board = horizon_client::clipboard::SystemClipboard::default();
+                    board.set(&report);
+                }
+                self.last_run = Some(report.lines().map(str::to_owned).collect());
+                self.last_run_open = true;
+            }
+        } else {
+            horizon_client::shader_guard::launch_clean(&shader_home);
+            horizon_client::shader_guard::clear_pending(&shader_home);
+        }
         self.wardrobe.preview();
         crate::game::android_reset_bundled_mods();
         crate::document_store::set_game_active(false);
@@ -1150,7 +1265,7 @@ impl Launcher {
         if let Ok(message) = std::fs::read_to_string(self.home.join("android-error.txt")) {
             self.error = Some(message);
         }
-        if let Err(error) = self.open(events) {
+        if let Err(error) = self.open_guarded(events) {
             let had_window = self.window.is_some();
             let msg = error.to_string();
             self.fail(error);
@@ -1215,6 +1330,19 @@ impl Launcher {
         crate::diagnostics::record_error(&error.to_string());
         self.error = Some(error.to_string());
         let _ = std::fs::write(self.home.join("android-error.txt"), error.to_string());
+    }
+
+    /// `open` with a panic in it (a graphics driver that refuses the window in
+    /// a way that panics, say) turned into the error the launcher shows: the
+    /// launcher must never be the thing that takes the process down.
+    fn open_guarded(&mut self, events: &ActiveEventLoop) -> Result<()> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.open(events))) {
+            Ok(opened) => opened,
+            Err(_) => Err(
+                "The launcher could not open its window: the graphics driver panicked. Restart the app; if it keeps happening, switch Renderer to OpenGL in Settings > Video."
+                    .into(),
+            ),
+        }
     }
 
     fn open(&mut self, events: &ActiveEventLoop) -> Result<()> {
@@ -1622,6 +1750,11 @@ impl Launcher {
                 .horizon
                 .shader_pack;
             horizon_client::shader_guard::mark_pending(&guard_home, &pack);
+            // The panics a report shows are the ones this run leaves: an older
+            // run's must not be read as this one's.
+            for stale in ["last-rust-panic.txt", "previous-rust-panic.txt"] {
+                let _ = std::fs::remove_file(self.home.join("performance").join(stale));
+            }
             // Flush any debounced launcher/settings/touch saves before handing off to the game.
             self.flush_pending_saves(true);
             let can_reuse_renderer = self
@@ -1743,7 +1876,7 @@ impl ApplicationHandler for Launcher {
             return;
         }
         let had_window = self.window.is_some();
-        if let Err(error) = self.open(events) {
+        if let Err(error) = self.open_guarded(events) {
             let msg = error.to_string();
             self.fail(error);
             if !had_window && self.renderer.is_none() && !msg.contains("Native window unavailable")

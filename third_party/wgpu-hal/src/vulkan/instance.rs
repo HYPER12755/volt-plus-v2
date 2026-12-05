@@ -477,7 +477,19 @@ impl super::Instance {
                 .flags(vk::AndroidSurfaceCreateFlagsKHR::empty())
                 .window(window);
 
-            unsafe { a_loader.create_android_surface(&info, None) }.expect("AndroidSurface failed")
+            // A window the driver refuses (`ERROR_NATIVE_WINDOW_IN_USE_KHR`: it is
+            // still connected to a surface that has not been destroyed, or to
+            // another graphics API) is a state the program can recover from by
+            // waiting and trying again. Panicking here took the whole process
+            // down, and nothing above could catch it.
+            match unsafe { a_loader.create_android_surface(&info, None) } {
+                Ok(surface) => surface,
+                Err(error) => {
+                    return Err(crate::InstanceError::new(format!(
+                        "AndroidSurface failed: {error:?}"
+                    )));
+                }
+            }
         };
 
         Ok(self.create_surface_from_vk_surface_khr(surface, None))

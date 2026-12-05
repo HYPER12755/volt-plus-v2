@@ -4,7 +4,7 @@
 //! turns its panorama, with the logo at its top as the reveal left it; the
 //! buttons sit at the lower left ([`main_buttons`]), Survival first; the
 //! player's character stands at the right, turning under the finger, with
-//! Customize below it ([`crate::nexora::customize`]).
+//! Customize in the menu ([`crate::nexora::customize`]).
 //!
 //! The clips are [`crate::nexora::frames`] players: the intro's frames go up
 //! as they come, the backdrop's the same, both through the HUD's video
@@ -30,6 +30,8 @@ const INTRO_VOLUME: f32 = 0.9;
 const BACKGROUND_VOLUME: f32 = 0.6;
 /// The Customize button's id, among the title's.
 pub const CUSTOMIZE_ID: u8 = 60;
+pub const BOOST_ID: u8 = 61;
+pub const ANALYSIS_ID: u8 = 62;
 
 static INTRO_SEEN: AtomicBool = AtomicBool::new(false);
 
@@ -229,6 +231,7 @@ impl State {
                     }
                     None => batch.fill(atlas, 0.0, 0.0, w, h, rgba(0, 0, 0, 255)),
                 }
+                draw_horror_effects(batch, atlas, w, h, t);
                 if show_avatar {
                     self.draw_character(atlas, batch, cursor, w, h, player);
                 }
@@ -292,6 +295,44 @@ impl State {
     }
 }
 
+/// Atmospheric effects over the existing video, not a replacement backdrop.
+fn draw_horror_effects(batch: &mut HudBatch, atlas: &HudAtlas, w: f32, h: f32, time: f32) {
+    batch.fill(atlas, 0.0, 0.0, w, h, rgba(35, 0, 4, 48));
+    // Low crimson bloom behind the player, while leaving the video visible.
+    for layer in (1..=6).rev() {
+        let spread = layer as f32;
+        let bw = w * (0.10 + spread * 0.025);
+        let bh = h * (0.35 + spread * 0.025);
+        batch.fill(atlas, w * 0.82 - bw / 2.0, h * 0.58 - bh / 2.0,
+            bw, bh, rgba(130, 0, 10, (9 - layer) as u8));
+    }
+    // A layered vignette keeps the centre and existing NEXORA logo readable.
+    for i in 0..8 {
+        let d = i as f32;
+        let alpha = (28.0 - d * 2.6) as u8;
+        let band = (w.min(h) * 0.018).max(2.0);
+        batch.fill(atlas, d * band, 0.0, band, h, rgba(3, 0, 2, alpha));
+        batch.fill(atlas, w - (d + 1.0) * band, 0.0, band, h, rgba(3, 0, 2, alpha));
+        batch.fill(atlas, 0.0, d * band, w, band, rgba(3, 0, 2, alpha / 2));
+        batch.fill(atlas, 0.0, h - (d + 1.0) * band, w, band, rgba(3, 0, 2, alpha));
+    }
+    // Wisps and looping embers are deterministic, so they never pop at reset.
+    for i in 0..16 {
+        let seed = i as f32;
+        let x = ((seed * 79.3 + (time * 0.18 + seed).sin() * 8.0) % w.max(1.0)).abs();
+        let y = h - ((time * (5.0 + seed % 5.0) + seed * 47.0) % (h + 24.0));
+        let flicker = (0.5 + 0.5 * (time * 4.0 + seed * 2.1).sin()).clamp(0.0, 1.0);
+        batch.fill(atlas, x - 2.0, y - 2.0, 5.0, 5.0, rgba(190, 8, 8, (15.0 * flicker) as u8));
+        batch.fill(atlas, x, y, 1.2, 1.2, rgba(255, 55, 29, (110.0 * flicker) as u8));
+    }
+    for i in 0..5 {
+        let phase = time * 0.14 + i as f32 * 1.7;
+        let x = w * (0.25 + i as f32 * 0.13) + phase.sin() * 12.0;
+        let y = h * 0.65 + (phase * 0.7).cos() * 12.0;
+        batch.fill_gradient(atlas, (x, y, w * 0.12, 30.0), rgba(100, 70, 70, 0), rgba(90, 52, 52, 10));
+    }
+}
+
 /// The head from the player's skin, the 8 x 8 face with its hat layer, each
 /// texel a flat quad: what shows when the launcher gives the title no portrait.
 pub fn draw_head(batch: &mut HudBatch, atlas: &HudAtlas, x: f32, y: f32, aw: f32, ah: f32, player: &str) {
@@ -341,72 +382,29 @@ pub fn avatar_rect(w: f32, h: f32) -> [f32; 4] {
     [w - 16.0 - aw, top + ((bottom - top) - ah) / 2.0, aw, ah]
 }
 
-/// The title's buttons: Horizon's, Survival first, stacked at the lower left,
-/// and Customize at the right under the character. The ids are the title's.
-pub(crate) fn main_buttons(_w: f32, h: f32, allows_multiplayer: bool) -> Vec<Button> {
-    let b = |x: f32, y: f32, w: f32, label: &str, enabled: bool, id: u8| Button {
-        x,
-        y,
-        w,
-        label: label.to_owned(),
-        enabled,
-        id,
-        icon: None,
-        trailing: None,
-    };
-    // Horizon's stack (its `cx - 100`), moved to the lower left: five rows of 24,
-    // the icon row and VPN as on it, 12 from the left and the bottom.
-    let cx = 112.0;
-    let x = cx - 100.0;
-    // Five rows of 24 (the last 20 tall), 12 from the bottom.
-    let top = h - 12.0 - 116.0;
-    let mut buttons = vec![
-        b(x, top, 200.0, "Survival", true, 1),
-        b(
-            x,
-            top + 24.0,
-            200.0,
-            &crate::lang::get_or("menu.multiplayer", "Multiplayer"),
-            allows_multiplayer,
-            4,
-        ),
-        b(
-            x,
-            top + 48.0,
-            200.0,
-            &crate::lang::get_or("menu.online", "Minecraft Realms"),
-            false,
-            0,
-        ),
-        b(
-            x,
-            top + 96.0,
-            98.0,
-            &crate::lang::get_or("menu.options", "Options..."),
-            true,
-            3,
-        ),
-        b(x + 102.0, top + 96.0, 98.0, &crate::lang::get_or("menu.quit", "Quit Game"), true, 2),
+/// A single, consistently sized column at the far left. All entries retain
+/// their existing action IDs, including keyboard navigation and narration.
+pub(crate) fn main_buttons(w: f32, h: f32, allows_multiplayer: bool) -> Vec<Button> {
+    let width = 160.0_f32.min((w * 0.4).max(80.0));
+    let rows = [
+        ("Survival".to_owned(), true, 1),
+        (crate::lang::get_or("menu.multiplayer", "Multiplayer"), allows_multiplayer, 4),
+        (crate::lang::get_or("menu.online", "Minecraft Realms"), false, 0),
+        (crate::lang::get_or("gui.friends.open", "Friends"), true, 5),
+        (crate::lang::get_or("options.language", "Language"), true, 6),
+        (crate::lang::get_or("options.accessibility", "Accessibility"), true, 7),
+        (if horizon_protocol::connection::active_vpn().is_some() { "VPN: ON" } else { "VPN" }.to_owned(), true, 8),
+        ("Nexora Boost".to_owned(), true, BOOST_ID),
+        ("Analysis".to_owned(), true, ANALYSIS_ID),
+        (crate::lang::get_or("menu.options", "Options"), true, 3),
+        (crate::lang::get_or("menu.quit", "Quit Game"), true, 2),
     ];
-    for (i, (key, plain, id, icon)) in [
-        ("gui.friends.open", "Friends", 5, "friends/friends"),
-        ("options.language", "Language...", 6, "icon/language"),
-        ("options.accessibility", "Accessibility Settings...", 7, "icon/accessibility"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut button = b(cx - 34.0 + i as f32 * 24.0, top + 72.0, 20.0, &crate::lang::get_or(key, plain), true, id);
-        button.icon = Some((icon, 15.0));
-        buttons.push(button);
-    }
-    let vpn_label = if horizon_protocol::connection::active_vpn().is_some() {
-        "VPN: ON"
-    } else {
-        "VPN"
-    };
-    buttons.push(b(cx + 38.0, top + 72.0, 62.0, vpn_label, true, 8));
-    buttons
+    let step = ((h - 20.0) / (rows.len() - 1) as f32).clamp(20.0, 22.0);
+    let top = (h - (rows.len() - 1) as f32 * step - 20.0 - 2.0).max(0.0);
+    rows.into_iter().enumerate().map(|(i, (label, enabled, id))| Button {
+        x: 2.0, y: top + i as f32 * step, w: width,
+        label, enabled, id, icon: None, trailing: None,
+    }).collect()
 }
 
 /// Draws a clip's `frame` (RGBA, the clip's size; `None` keeps the last one on
@@ -506,4 +504,24 @@ fn clip_audio(clip: &str) -> Option<(Arc<Vec<f32>>, u32)> {
     let samples = Arc::new(samples);
     cache.insert(clip.to_owned(), (samples.clone(), rate));
     Some((samples, rate))
+}
+
+#[cfg(test)]
+mod horror_layout_tests {
+    use super::*;
+
+    #[test]
+    fn title_actions_are_a_single_equal_width_column() {
+        for (w, h) in [(960.0, 523.0), (480.0, 320.0), (427.0, 240.0)] {
+            let buttons = main_buttons(w, h, true);
+            assert_eq!(buttons.len(), 11);
+            assert!(buttons.iter().all(|b| b.x == 2.0 && b.w == buttons[0].w));
+            for pair in buttons.windows(2) {
+                assert!(pair[0].y + 20.0 <= pair[1].y);
+            }
+            assert!(buttons.last().unwrap().y + 20.0 <= h);
+            assert!(buttons.iter().any(|b| b.id == BOOST_ID));
+            assert!(buttons.iter().any(|b| b.id == ANALYSIS_ID));
+        }
+    }
 }

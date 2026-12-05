@@ -5,8 +5,15 @@
 //! the last frame at 100 % for a moment before the logo reveal
 //! ([`crate::nexora::title`]).
 use crate::hud::{Blend, HudAtlas, HudBatch, rgba};
+use crate::ui_theme::Ui;
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, OnceLock};
+
+/// The switch's size in GUI pixels, and its distance from the top-right corner.
+const PILL: [f32; 2] = [96.0, 24.0];
+const PILL_MARGIN: f32 = 10.0;
+/// A finger may land a few pixels beside the pill and still count.
+const PILL_SLACK: f32 = 4.0;
 
 pub struct Screen {
     /// The picture, decoded once.
@@ -53,6 +60,19 @@ pub fn reset_upload() {
 
 /// Draws the screen over the whole window with the bar at `fraction`.
 pub fn draw(batch: &mut HudBatch, atlas: &HudAtlas, fraction: f32) {
+    draw_screen(batch, atlas, fraction, true);
+}
+
+/// The same screen while a world is opening, in place of the level loading
+/// screens: the bar follows `fraction` from the start, and the switch is not
+/// there (the run's Nexora was chosen on the loading screen already).
+pub fn draw_join(batch: &mut HudBatch, atlas: &HudAtlas, fraction: f32) {
+    draw_screen(batch, atlas, fraction, false);
+}
+
+/// `remember` keeps the bar from going back, as the first loading screen's
+/// does; the switch is drawn with it.
+fn draw_screen(batch: &mut HudBatch, atlas: &HudAtlas, fraction: f32, remember: bool) {
     let (w, h) = (batch.width, batch.height);
     batch.fill(atlas, 0.0, 0.0, w, h, rgba(0, 0, 0, 255));
     let Some(picture) = with(|s| {
@@ -101,8 +121,14 @@ pub fn draw(batch: &mut HudBatch, atlas: &HudAtlas, fraction: f32) {
     batch.blend_since(start, Blend::Video);
     // The bar, where the picture's was.
     let Some((bar, label, shown)) = with(|s| {
-        let shown = fraction.clamp(0.0, 1.0).max(s.shown.get());
-        s.shown.set(shown);
+        let fraction = fraction.clamp(0.0, 1.0);
+        let shown = if remember {
+            let shown = fraction.max(s.shown.get());
+            s.shown.set(shown);
+            shown
+        } else {
+            fraction
+        };
         (s.bar, s.label, shown)
     }) else {
         return;
@@ -136,6 +162,49 @@ pub fn draw(batch: &mut HudBatch, atlas: &HudAtlas, fraction: f32) {
     ];
     let tw = HudBatch::text_width(atlas, &text);
     batch.text(atlas, &text, lx + (lw - tw) / 2.0, ly + (lh - 9.0) / 2.0, rgba(255, 70, 70, 255), true);
+    if remember {
+        draw_pill(batch, atlas);
+    }
+}
+
+/// The "Nexora: ON" switch on the loading picture, top right: tapping it
+/// turns Nexora off for this run and the game carries on with Horizon's
+/// loading screen. Drawn over the picture, the bar and the percentage.
+fn draw_pill(batch: &mut HudBatch, atlas: &HudAtlas) {
+    let [x, y, w, h] = pill_rect(batch.width, batch.height);
+    {
+        // `Ui` lays out in dp: a dp is `scale / density` GUI pixels.
+        let scale = batch.scale;
+        let mut ui = Ui::new(atlas, batch, (0.0, 0.0));
+        let k = scale / ui.density.max(0.001);
+        let radius = h * k * 0.5;
+        ui.rounded(x * k, y * k, w * k, h * k, radius, rgba(20, 0, 4, 215));
+        ui.border(x * k, y * k, w * k, h * k, radius, rgba(255, 40, 60, 235));
+        ui.finish();
+    }
+    let label = "Nexora: ON";
+    let tw = HudBatch::text_width(atlas, label);
+    batch.text(
+        atlas,
+        label,
+        x + (w - tw) / 2.0,
+        y + (h - 9.0) / 2.0,
+        rgba(255, 228, 228, 255),
+        true,
+    );
+}
+
+/// Where the switch sits, `[x, y, w, h]` in GUI pixels of a `w x h` screen.
+pub fn pill_rect(w: f32, h: f32) -> [f32; 4] {
+    let pw = PILL[0].min((w - PILL_MARGIN * 2.0).max(1.0));
+    let ph = PILL[1].min(h.max(1.0));
+    [(w - PILL_MARGIN - pw).max(0.0), PILL_MARGIN.min((h - ph).max(0.0)), pw, ph]
+}
+
+/// Whether a tap at GUI pixel `(x, y)` is on the switch ([`draw_pill`]).
+pub fn pill_hit(w: f32, h: f32, x: f32, y: f32) -> bool {
+    let [px, py, pw, ph] = pill_rect(w, h);
+    x >= px - PILL_SLACK && x <= px + pw + PILL_SLACK && y >= py - PILL_SLACK && y <= py + ph + PILL_SLACK
 }
 
 /// Whether the assets have a loading screen: the manifest names one and its
