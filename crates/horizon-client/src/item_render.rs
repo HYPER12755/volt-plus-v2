@@ -318,6 +318,27 @@ fn submit_tool_fire(sheet: Rect, state: &ItemRenderState, pose: Mat4, sink: &mut
     }
 }
 
+/// Crimson tint for the unchanged armour-wing fire.
+const FIRE_COLOR: u32 = 0xFFD6_121A;
+
+/// The original vanilla fire sheet used by netherite armour wings.
+fn fire_quad(fire: [f32; 4], m: Mat4, corners: [Vec3; 4], normal: Vec3) -> ItemQuad {
+    let [u0, v0, u1, v1] = fire;
+    ItemQuad {
+        pos: corners.map(|p| m.transform_point3(p)),
+        // The fire's base runs along the blade, its flames stand off it.
+        uv: [[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
+        foil_uv: [[0.0; 2]; 4],
+        normal: transform_normal(m, normal),
+        color: FIRE_COLOR,
+        foil: Foil::None,
+        light_emission: 15,
+        cull_back: false,
+        translucent: false,
+        oit: false,
+    }
+}
+
 /// A worn netherite armour piece, for its flame wings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FireWing {
