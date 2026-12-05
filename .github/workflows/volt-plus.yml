@@ -549,6 +549,98 @@ jobs:
               --repo "$GITHUB_REPOSITORY"
           fi
 
+  publish-arena-release:
+    needs: [build, universal, install-check]
+    if: github.ref == 'refs/heads/arena/8271e5c8-volt-plus' && needs.build.result == 'success' && needs.universal.result == 'success' && needs.install-check.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - name: Download signed Release APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --pattern 'volt-plus-*' --dir apks --repo "$GITHUB_REPOSITORY"
+      - name: Prepare Release 1.1.5 assets and checksums
+        run: |
+          python3 - <<'PY'
+          import hashlib, shutil
+          from pathlib import Path
+
+          out = Path('release-assets')
+          out.mkdir(parents=True, exist_ok=True)
+          mapping = {
+              'arm64-v8a': 'Volt-Plus-arm64-v8a.apk',
+              'armeabi-v7a': 'Volt-Plus-armeabi-v7a.apk',
+              'universal': 'Volt-Plus-universal.apk',
+          }
+          sums = []
+          for needle, target in mapping.items():
+              matches = [p for p in Path('apks').rglob('*.apk') if needle in p.name]
+              if len(matches) != 1:
+                  raise SystemExit(f'Expected 1 APK for {needle}, found {matches}')
+              dest = out / target
+              shutil.copyfile(matches[0], dest)
+              digest = hashlib.sha256(dest.read_bytes()).hexdigest()
+              sums.append(f'{digest}  {target}')
+          (out / 'SHA256SUMS.txt').write_text('\n'.join(sums) + '\n', encoding='utf-8')
+          shutil.copyfile('LICENSE', out / 'LICENSE.txt')
+          shutil.copyfile('THIRD_PARTY_NOTICES.md', out / 'THIRD_PARTY_NOTICES.md')
+
+          notes = "\n".join([
+              "## Volt Launcher Plus 1.1.5",
+              "",
+              "Official signed Android Release (`vp.net.voltplus`) for **Minecraft: Java Edition 26.3**.",
+              "",
+              "### This build",
+              "- Touch controls: attack-look gated to the Attack button option (RT/LT), safer custom-button activation.",
+              "- Launcher: Discord/GitHub links, OpenSkinOnline shortcut, Shaders before Controls Studio, wider toasts.",
+              "- HUD: armor position offsets (X/Y) in Volt+ Extras settings.",
+              "- Virtual mouse recenters and cancels relative mode when enabled.",
+              "- Agent: `drop inventory` throws every stack you carry (inventory, armor, off hand).",
+              "- Flame arrows burn again even when the enchantment data lacks the ignite effect.",
+              "",
+              "### Downloads",
+              "- **`Volt-Plus-arm64-v8a.apk`** — Recommended for modern 64-bit Android devices",
+              "- **`Volt-Plus-armeabi-v7a.apk`** — For 32-bit ARM Android devices",
+              "- **`Volt-Plus-universal.apk`** — All-in-one installer bundling both ARM64 and ARMv7",
+              "",
+              "### Installation",
+              "- Signed release APKs for 64-bit ARM, 32-bit ARM, and both architectures in one universal APK.",
+              "- The release pipeline checks clean installation and a signed update on an Android emulator.",
+              "- An existing installation can only be updated when the package and signing certificate match; back up worlds before removing any installation.",
+              "",
+              "### SHA-256 Checksums",
+              "```",
+              *sums,
+              "```",
+          ])
+          Path('release-notes.md').write_text(notes + '\n', encoding='utf-8')
+          PY
+      - name: Publish GitHub Release v1.1.5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v1.1.5 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v1.1.5 release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit v1.1.5 \
+              --latest \
+              --title "Volt Launcher Plus 1.1.5" \
+              --notes-file release-notes.md \
+              --draft=false \
+              --prerelease=false \
+              --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create v1.1.5 release-assets/* \
+              --target "$GITHUB_SHA" \
+              --latest \
+              --title "Volt Launcher Plus 1.1.5" \
+              --notes-file release-notes.md \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+
   deploy-website:
     needs: [build, universal, publish-release]
     if: github.ref != 'refs/heads/arena/d8a7f449-volt-plus' && github.ref != 'refs/heads/arena/8271e5c8-volt-plus' && needs.build.result == 'success' && needs.universal.result == 'success' && needs.publish-release.result == 'success'
