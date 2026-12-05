@@ -212,7 +212,7 @@ pub struct ItemRenderState {
     /// The item burns: crimson fire is drawn over it in the world (the
     /// netherite sword and axe, built in). The blade's two ends, hilt to
     /// tip, in block units (the item model's sixteenths).
-    pub burning: Option<(Vec3, Vec3)>,
+    pub burning: Option<&'static str>,
 }
 impl ItemRenderState {
     pub fn is_empty(&self) -> bool {
@@ -270,70 +270,58 @@ impl ItemRenderState {
                 }
             }
         }
-        if let Some((hilt, tip)) = self.burning
-            && let Some(fire) = sprites.get(FIRE_SPRITE).copied()
+        if let Some(name) = self.burning
+            && let Some(sheet) = sprites.get(name).copied()
         {
-            let fire = [fire.u0, fire.v0, fire.u1, fire.v1];
-            submit_fire(hilt, tip, fire, self, pose, sink);
+            submit_tool_fire(sheet, self, pose, sink);
         }
     }
 }
 
-/// The items that burn, built in: the netherite sword and axe, each with the
-/// line its flames run along, in the item model's own units: a generated
-/// model is 16 x 16 and one unit thick, centred on z = 8. The sword's blade,
-/// from the hilt to the tip; the axe's, from the handle up through its head.
-const BURNING_ITEMS: &[(&str, [f32; 3], [f32; 3])] = &[
-    ("minecraft:netherite_sword", [5.5, 5.5, 8.0], [14.5, 14.5, 8.0]),
-    ("minecraft:netherite_axe", [5.0, 6.0, 8.0], [12.5, 13.5, 8.0]),
-];
-/// The flames: vanilla's animated fire, packed in the HUD atlas.
+/// Vanilla fire remains in use by armour wings.
 pub const FIRE_SPRITE: &str = "block/fire_0";
-/// The built-in sprite of the enchanted golden apple, which vanilla draws
-/// with the golden apple's.
 const ENCHANTED_GOLDEN_APPLE_SPRITE: &str = "horizon/enchanted_golden_apple";
-/// The flames' tint, ARGB: the fire's orange and yellow go a deep crimson.
-const FIRE_COLOR: u32 = 0xFFD6_121A;
 
-/// Crimson fire over a burning item's blade, in the world: four sheets of
-/// vanilla's animated fire round the sprite's diagonal, from the hilt to past
-/// the tip. Each stands off the blade on its own side, so from any angle the
-/// blade is wreathed in flame; the fire's own animation flickers in the atlas.
-/// `hilt` and `tip` are in block units, the space the baked quads are in;
-/// `fire` is the fire sprite's atlas rect.
-fn submit_fire(
-    hilt: Vec3,
-    tip: Vec3,
-    fire: [f32; 4],
-    state: &ItemRenderState,
-    pose: Mat4,
-    sink: &mut dyn ItemSink,
-) {
-    let Some(layer) = state.layers.first() else {
-        return;
-    };
-    // How far the flames stand off the blade: five of the model's units.
-    let width = 5.0 / 16.0;
+/// Select a frame of the built-in 4 by 4 looping tool-fire sheet.
+fn tool_fire_frame(sheet: Rect, frame: usize) -> [f32; 4] {
+    let du = (sheet.u1 - sheet.u0) / 4.0;
+    let dv = (sheet.v1 - sheet.v0) / 4.0;
+    let u = sheet.u0 + (frame % 4) as f32 * du;
+    let v = sheet.v0 + ((frame / 4) % 4) as f32 * dv;
+    [u, v, u + du, v + dv]
+}
+
+/// A 24-unit sheet around the 16-unit item, on each face of the extruded
+/// model. It follows the same item display transform as the baked geometry.
+fn submit_tool_fire(sheet: Rect, state: &ItemRenderState, pose: Mat4, sink: &mut dyn ItemSink) {
+    let Some(layer) = state.layers.first() else { return; };
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let frame = (START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() * 12.0) as usize % 16;
+    let [u0, v0, u1, v1] = tool_fire_frame(sheet, frame);
     let m = pose * layer.matrix;
-    for side in [
-        Vec3::new(-1.0, 1.0, 0.0),
-        Vec3::new(1.0, -1.0, 0.0),
-        Vec3::new(0.0, 0.0, 1.0),
-        Vec3::new(0.0, 0.0, -1.0),
+    for (z, normal, corners, uv) in [
+        (0.534, Vec3::Z, [[-0.25, 1.25], [-0.25, -0.25], [1.25, -0.25], [1.25, 1.25]], [[u0,v0], [u0,v1], [u1,v1], [u1,v0]]),
+        (0.466, -Vec3::Z, [[1.25, 1.25], [1.25, -0.25], [-0.25, -0.25], [-0.25, 1.25]], [[u1,v0], [u1,v1], [u0,v1], [u0,v0]]),
     ] {
-        let n = side.normalize();
-        sink.glow(fire_quad(
-            fire,
-            m,
-            [hilt, tip, tip + n * width, hilt + n * width],
-            n,
-        ));
+        sink.glow(ItemQuad {
+            pos: corners.map(|[x,y]| m.transform_point3(Vec3::new(x, y, z))),
+            uv,
+            foil_uv: [[0.0; 2]; 4],
+            normal: transform_normal(m, normal),
+            color: u32::MAX,
+            foil: Foil::None,
+            light_emission: 15,
+            cull_back: true,
+            translucent: true,
+            oit: false,
+        });
     }
 }
 
-/// One sheet of flame: the fire's base runs from the first corner to the
-/// second, its tongues stand off toward the last two. `fire` is the fire
-/// sprite's atlas rect, `[u0, v0, u1, v1]`.
+/// Crimson tint for the unchanged armour-wing fire.
+const FIRE_COLOR: u32 = 0xFFD6_121A;
+
+/// The original vanilla fire sheet used by netherite armour wings.
 fn fire_quad(fire: [f32; 4], m: Mat4, corners: [Vec3; 4], normal: Vec3) -> ItemQuad {
     let [u0, v0, u1, v1] = fire;
     ItemQuad {
@@ -890,10 +878,11 @@ impl ItemRenderer {
             layers,
             oversized_in_gui: resolved.oversized_in_gui,
             animated,
-            burning: BURNING_ITEMS
-                .iter()
-                .find(|(item, _, _)| stack.item.as_str() == *item)
-                .map(|(_, hilt, tip)| (Vec3::from(*hilt) / 16.0, Vec3::from(*tip) / 16.0)),
+            burning: match stack.item.as_str() {
+                "minecraft:netherite_sword" => Some("item/horizon_fire_sword"),
+                "minecraft:netherite_axe" => Some("item/horizon_fire_axe"),
+                _ => None,
+            },
         }
     }
     /// The baked model with every sprite swapped for `sprite`, cached by the
@@ -1141,6 +1130,15 @@ pub fn cluster_poses(state: &ItemRenderState, pose: Mat4, amount: u32, seed: i64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_fire_frames_cover_the_sheet_and_loop() {
+        let sheet = Rect { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0, w: 768, h: 768 };
+        assert_eq!(tool_fire_frame(sheet, 0), [0.0, 0.0, 0.25, 0.25]);
+        assert_eq!(tool_fire_frame(sheet, 5), [0.25, 0.25, 0.5, 0.5]);
+        assert_eq!(tool_fire_frame(sheet, 15), [0.75, 0.75, 1.0, 1.0]);
+        assert_eq!(tool_fire_frame(sheet, 16), tool_fire_frame(sheet, 0));
+    }
 
     /// One frame's glint is read once and shared: every item drawn from the
     /// same `GlintFrame` scrolls by the same phase, and without the atlas

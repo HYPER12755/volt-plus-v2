@@ -189,6 +189,8 @@ const BLOOD_RED: &[&str] = &[
 /// with the golden apple's sprite) and the golden carrot. Each replaces the
 /// texture of the same name, or is added to the atlas when it has none.
 const BUILT_IN_SPRITES: &[(&str, &[u8])] = &[
+    ("item/horizon_fire_sword", include_bytes!("../assets/horizon/item/fire_sword.png")),
+    ("item/horizon_fire_axe", include_bytes!("../assets/horizon/item/fire_axe.png")),
     (
         "item/apple",
         include_bytes!("../assets/horizon/item/apple.png"),
