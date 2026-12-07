@@ -608,6 +608,7 @@ impl VoltVideoUi {
         self.tab_dir = 1.0;
         self.inspected_changed_at = now;
         self.last_draw = None;
+        self.motion = crate::settings_shell::Motion::default();
         self.visual_scroll = None;
         self.visual_tab_y = None;
         self.done_hover = 0.0;
@@ -866,10 +867,6 @@ impl VoltVideoUi {
             .last_draw
             .replace(now)
             .map_or(0.0, |prev| now.saturating_duration_since(prev).as_secs_f32().clamp(0.0, 0.05));
-        // A screen that was just opened slides in; one that is merely redrawn does not.
-        if now.saturating_duration_since(self.opened_at).as_secs_f32() <= dt {
-            self.motion.open();
-        }
 
         let geom = Self::geometry(w, h);
         let cols = shell::Columns::of(w, h, VoltTab::ALL.len());

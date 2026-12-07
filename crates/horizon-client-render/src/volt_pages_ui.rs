@@ -1241,7 +1241,7 @@ impl Default for VoltHorizonUi {
 
 impl VoltHorizonUi {
     pub fn reset(&mut self) {
-        self.motion.open();
+        self.motion = crate::settings_shell::Motion::default();
         self.scroll = ui::Scroll::default();
         self.focus = None;
         self.inspected = None;
@@ -1455,14 +1455,10 @@ impl VoltHorizonUi {
         use crate::settings_shell as shell;
 
         let now = Instant::now();
-        let opened = *self.opened_at.get_or_insert(now);
         let dt = self
             .last_frame
             .replace(now)
             .map_or(0.0, |prev| now.saturating_duration_since(prev).as_secs_f32().min(0.05));
-        if now.saturating_duration_since(opened).as_secs_f32() < dt {
-            self.motion.open();
-        }
 
         let (w, h) = (batch.width, batch.height);
         let geom = Self::geometry(w, h);
