@@ -533,9 +533,10 @@ enum LaidRow {
     },
 }
 
-pub(crate) const GROUP_HEIGHT: f32 = 17.0;
-pub(crate) const ROW_HEIGHT: f32 = 20.0;
-pub(crate) const ROW_STRIDE: f32 = 22.0;
+pub(crate) const GROUP_HEIGHT: f32 = crate::settings_shell::GROUP_ROW;
+pub(crate) const ROW_HEIGHT: f32 = crate::settings_shell::ROW;
+pub(crate) const ROW_STRIDE: f32 = crate::settings_shell::ROW;
+const GROUP_GAP: f32 = crate::settings_shell::GROUP_GAP;
 
 pub struct VoltVideoUi {
     /// Everything that moves on the screen: its slide in, the page cross-fade, the page list's
@@ -641,135 +642,49 @@ impl VoltVideoUi {
     }
 
     fn geometry(w: f32, h: f32) -> LayoutGeometry {
-        let pad_x = if w < 380.0 { 8.0 } else { 12.0 };
-        let pad_top = 8.0;
-        let pad_bottom = 8.0;
-        let side_w = (w * 0.23).clamp(84.0, 118.0);
-        let side_x = pad_x;
-        let brand_y = pad_top;
-
-        let search_box = Rect {
-            x: side_x,
-            y: pad_top + 28.0,
-            w: side_w,
-            h: 16.0,
-        };
-
-        let tabs_top = search_box.y + search_box.h + 6.0;
-        let tab_h = 16.0;
-        let tab_stride = 18.0;
+        // Input follows what the shell draws (`settings_shell::Columns`): the side column, the
+        // page list down it, Done at its foot, the plate and the strip on the right. Hit tests and
+        // drawn rects must agree, so both read the one layout.
+        use crate::settings_shell as shell;
+        let cols = shell::Columns::of(w, h, VoltTab::ALL.len());
         let tabs = std::array::from_fn(|i| {
-            (
-                VoltTab::ALL[i],
-                Rect {
-                    x: side_x,
-                    y: tabs_top + i as f32 * tab_stride,
-                    w: side_w,
-                    h: tab_h,
-                },
-            )
+            let r = cols.page_rect(i);
+            (VoltTab::ALL[i], Rect { x: r[0], y: r[1], w: r[2], h: r[3] })
         });
-
-        let done_h = 20.0;
-        let done_btn = Rect {
-            x: side_x,
-            y: (h - pad_bottom - done_h).max(tabs_top + 5.0 * tab_stride + 4.0),
-            w: side_w,
-            h: done_h,
-        };
-
-        let main_x = side_x + side_w + 10.0;
-        let main_w = (w - main_x - pad_x).max(120.0);
-
-        let header_bar = Rect {
-            x: main_x,
-            y: pad_top,
-            w: main_w,
-            h: 18.0,
-        };
-
-        let foot_h = if h < 220.0 { 34.0 } else { 38.0 };
-        let footer_card = Rect {
-            x: main_x,
-            y: (h - pad_bottom - foot_h).max(header_bar.y + header_bar.h + 48.0),
-            w: main_w,
-            h: foot_h,
-        };
-
-        let list_y = header_bar.y + header_bar.h + 4.0;
-        let list_bottom = (footer_card.y - 4.0).max(list_y + 24.0);
+        let [dx, dy, dw, dh] = cols.done;
+        let [sx, sy, sw, sh] = cols.search;
         let list_panel = Rect {
-            x: main_x,
-            y: list_y,
-            w: main_w,
-            h: list_bottom - list_y,
+            x: cols.list_x,
+            y: cols.top,
+            w: cols.list_w,
+            h: cols.bottom - cols.top,
         };
-        let list_clip = Rect {
-            x: list_panel.x + 1.0,
-            y: list_panel.y + 1.0,
-            w: (list_panel.w - 2.0).max(1.0),
-            h: (list_panel.h - 2.0).max(1.0),
+        let header_bar = Rect {
+            x: cols.plate[0],
+            y: cols.plate[1],
+            w: cols.plate[2],
+            h: 30.0,
         };
-        let scrollbar_x = list_panel.x + list_panel.w - 6.0;
-
         LayoutGeometry {
-            side_x,
-            side_w,
-            brand_y,
-            search_box,
+            side_x: cols.side_x,
+            side_w: shell::CONTROL_W,
+            brand_y: cols.side_y,
+            search_box: Rect { x: sx, y: sy, w: sw, h: sh },
             tabs,
-            done_btn,
-            main_x,
-            main_w,
+            done_btn: Rect { x: dx, y: dy, w: dw, h: dh },
+            main_x: cols.plate[0],
+            main_w: cols.plate[2],
             header_bar,
             list_panel,
-            list_clip,
-            scrollbar_x,
-            footer_card,
+            list_clip: list_panel,
+            scrollbar_x: cols.list_x + cols.list_w + 2.0,
+            footer_card: Rect {
+                x: cols.dock[0],
+                y: cols.dock[1],
+                w: cols.dock[2],
+                h: cols.dock[3],
+            },
         }
-    }
-
-    fn filtered_rows(&self, s: &Settings, query: &str) -> (String, Vec<(Option<String>, VideoEntry)>) {
-        let q = query.trim().to_lowercase();
-        if q.is_empty() {
-            let mut out = Vec::new();
-            let mut current_header = None;
-            for r in tab_rows(self.tab) {
-                match r {
-                    VideoRow::Header(h) => current_header = Some(lang::get(h)),
-                    VideoRow::Entry(e) => {
-                        out.push((current_header.take(), e));
-                    }
-                }
-            }
-            return (lang::get(self.tab.label()), out);
-        }
-
-        let mut out = Vec::new();
-        for tab in VoltTab::ALL {
-            let mut current_group = "";
-            let mut pending_header = None;
-            for r in tab_rows(tab) {
-                match r {
-                    VideoRow::Header(h) => {
-                        current_group = h;
-                        pending_header = Some(format!("{} · {}", lang::get(tab.label()), lang::get(h)));
-                    }
-                    VideoRow::Entry(e) => {
-                        let (cap, val) = split_caption_and_value(e.item, s, false);
-                        let desc = graphics_ui::description(e.item, s, e.text);
-                        let matches = cap.to_lowercase().contains(&q)
-                            || val.to_lowercase().contains(&q)
-                            || lang::get(current_group).to_lowercase().contains(&q)
-                            || lang::get(desc).to_lowercase().contains(&q);
-                        if matches {
-                            out.push((pending_header.take(), e));
-                        }
-                    }
-                }
-            }
-        }
-        (format!("Search: {}", query.trim()), out)
     }
 
     fn build_list_rows(
@@ -780,17 +695,17 @@ impl VoltVideoUi {
         scroll_amount: f32,
     ) -> (String, Vec<LaidRow>, f32) {
         let (title, entries) = self.filtered_rows(s, query);
-        let row_x = geom.list_panel.x + 4.0;
-        let row_w = (geom.list_panel.w - 12.0).max(80.0);
-        let ctrl_w = (row_w * 0.44).clamp(88.0, 152.0);
-        let ctrl_x = row_x + row_w - ctrl_w - 4.0;
+        // The shell's list: rows start at its top, the panel is already inset.
+        let row_x = geom.list_panel.x;
+        let row_w = geom.list_panel.w.max(80.0);
+        let (ctrl_x, ctrl_w) = geom.track();
 
         let mut rows = Vec::with_capacity(entries.len() + 6);
         let mut content_y = 4.0f32;
         for (header, entry) in entries {
             if let Some(h_text) = header {
                 if content_y > 6.0 {
-                    content_y += 4.0;
+                    content_y += GROUP_GAP;
                 }
                 rows.push(LaidRow::Header {
                     text: h_text,
@@ -820,7 +735,7 @@ impl VoltVideoUi {
                 is_slider,
                 is_action,
             });
-            content_y += ROW_STRIDE;
+            content_y += ROW;
         }
         let content_h = (content_y + 2.0).max(0.0);
         (title, rows, content_h)

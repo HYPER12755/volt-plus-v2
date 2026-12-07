@@ -12,8 +12,9 @@ use crate::{
     settings::Settings,
     text::Text,
     ui,
+    settings_shell::ROW as ROW_HEIGHT,
     volt_video_ui::{
-        GROUP_HEIGHT, ROW_HEIGHT, ROW_STRIDE, Rect, cost_color, draw_border, fit_with_ellipsis,
+        GROUP_HEIGHT, Rect, cost_color, draw_border, fit_with_ellipsis,
         lerp_color, with_alpha,
     },
 };
@@ -374,9 +375,9 @@ impl VoltModsUi {
                 settings_rect,
                 dead,
             });
-            y += ROW_STRIDE;
+            y += ROW_HEIGHT;
         }
-        (header, out, (y + 6.0).max(1.0))
+        (header, out, (y + 4.0).max(1.0))
     }
 
     fn smooth_hover(cache: &mut Vec<(usize, f32)>, key: usize, target: f32, dt: f32) -> f32 {
@@ -1274,78 +1275,48 @@ impl VoltHorizonUi {
     }
 
     fn geometry(w: f32, h: f32) -> HorizonGeometry {
-        let pad_x = if w < 380.0 { 8.0 } else { 12.0 };
-        let pad_top = 8.0;
-        let pad_bottom = 8.0;
-        let side_w = (w * 0.23).clamp(84.0, 118.0);
-        let side_x = pad_x;
-        let search_box = Rect {
-            x: side_x,
-            y: pad_top + 28.0,
-            w: side_w,
-            h: 16.0,
-        };
-        let tabs_top = search_box.y + search_box.h + 6.0;
-        let tab_h = 16.0;
-        let tab_stride = 18.0;
+        // Input follows what the shell draws (`settings_shell::Columns`): the side column, the
+        // page list down it, Done at its foot, the plate and the strip on the right. Hit tests and
+        // drawn rects must agree, so both read the one layout.
+        use crate::settings_shell as shell;
+        let cols = shell::Columns::of(w, h, HorizonTab::ALL.len());
         let tabs = std::array::from_fn(|i| {
-            (
-                HorizonTab::ALL[i],
-                Rect {
-                    x: side_x,
-                    y: tabs_top + i as f32 * tab_stride,
-                    w: side_w,
-                    h: tab_h,
-                },
-            )
+            let r = cols.page_rect(i);
+            (HorizonTab::ALL[i], Rect { x: r[0], y: r[1], w: r[2], h: r[3] })
         });
-        let done_h = 20.0;
-        let done_btn = Rect {
-            x: side_x,
-            y: (h - pad_bottom - done_h).max(tabs_top + 4.0 * tab_stride + 4.0),
-            w: side_w,
-            h: done_h,
-        };
-        let main_x = side_x + side_w + 10.0;
-        let main_w = (w - main_x - pad_x).max(120.0);
-        let header_bar = Rect {
-            x: main_x,
-            y: pad_top,
-            w: main_w,
-            h: 18.0,
-        };
-        let foot_h = if h < 220.0 { 34.0 } else { 38.0 };
-        let footer_card = Rect {
-            x: main_x,
-            y: (h - pad_bottom - foot_h).max(header_bar.y + header_bar.h + 48.0),
-            w: main_w,
-            h: foot_h,
-        };
-        let list_y = header_bar.y + header_bar.h + 4.0;
-        let list_bottom = (footer_card.y - 4.0).max(list_y + 24.0);
+        let [dx, dy, dw, dh] = cols.done;
+        let [sx, sy, sw, sh] = cols.search;
         let list_panel = Rect {
-            x: main_x,
-            y: list_y,
-            w: main_w,
-            h: list_bottom - list_y,
+            x: cols.list_x,
+            y: cols.top,
+            w: cols.list_w,
+            h: cols.bottom - cols.top,
         };
-        let list_clip = Rect {
-            x: list_panel.x + 1.0,
-            y: list_panel.y + 1.0,
-            w: (list_panel.w - 2.0).max(1.0),
-            h: (list_panel.h - 2.0).max(1.0),
+        let header_bar = Rect {
+            x: cols.plate[0],
+            y: cols.plate[1],
+            w: cols.plate[2],
+            h: 30.0,
         };
         HorizonGeometry {
-            side_x,
-            brand_y: pad_top,
-            search_box,
+            side_x: cols.side_x,
+            side_w: shell::CONTROL_W,
+            brand_y: cols.side_y,
+            search_box: Rect { x: sx, y: sy, w: sw, h: sh },
             tabs,
-            done_btn,
+            done_btn: Rect { x: dx, y: dy, w: dw, h: dh },
+            main_x: cols.plate[0],
+            main_w: cols.plate[2],
             header_bar,
             list_panel,
-            list_clip,
-            scrollbar_x: list_panel.x + list_panel.w - 6.0,
-            footer_card,
+            list_clip: list_panel,
+            scrollbar_x: cols.list_x + cols.list_w + 2.0,
+            footer_card: Rect {
+                x: cols.dock[0],
+                y: cols.dock[1],
+                w: cols.dock[2],
+                h: cols.dock[3],
+            },
         }
     }
 
@@ -1417,10 +1388,11 @@ impl VoltHorizonUi {
         scroll_y: f32,
     ) -> (String, Vec<LaidHorizonRow>, f32) {
         let (header, entries) = self.filtered_rows(s, query);
-        let row_x = geom.list_panel.x + 6.0;
-        let row_w = (geom.list_panel.w - 18.0).max(96.0);
-        let ctrl_w = (row_w * 0.40).clamp(64.0, 128.0);
-        let mut y = 6.0;
+        // The shell's list: rows start at its top, the panel is already inset.
+        let row_x = geom.list_panel.x;
+        let row_w = geom.list_panel.w.max(96.0);
+        let (ctrl_x, ctrl_w) = geom.track();
+        let mut y = 4.0;
         let mut out = Vec::new();
         for (hdr, entry) in entries {
             if let Some(text) = hdr {
@@ -1433,13 +1405,13 @@ impl VoltHorizonUi {
             let ry = geom.list_panel.y + y - scroll_y;
             let rect = Rect { x: row_x, y: ry, w: row_w, h: ROW_HEIGHT };
             let ctrl = Rect {
-                x: row_x + row_w - ctrl_w - 4.0,
+                x: ctrl_x,
                 y: ry + 2.0,
                 w: ctrl_w,
                 h: 16.0,
             };
             out.push(LaidHorizonRow::Entry { entry, rect, ctrl });
-            y += ROW_STRIDE;
+            y += ROW_HEIGHT;
         }
         (header, out, (y + 6.0).max(1.0))
     }
