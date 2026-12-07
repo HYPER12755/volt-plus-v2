@@ -862,6 +862,7 @@ impl Loader<'_> {
                 return None;
             }
             let compute = self.compute(&name);
+            let buffer_blends = buffer_blends(self.properties, &name);
             return (!compute.is_empty()).then(|| PostProgram {
                 flips: flips(self.properties, &name),
                 name,
@@ -869,7 +870,7 @@ impl Loader<'_> {
                 program: None,
                 buffers: Vec::new(),
                 blend: None,
-                buffer_blends: buffer_blends(self.properties, &name),
+                buffer_blends,
                 mipmaps: 0,
                 compute,
                 geometry_triangles: 0,
@@ -948,6 +949,7 @@ impl Loader<'_> {
             | Group::ShadowComp => self.compute(&name),
             _ => Vec::new(),
         };
+        let buffer_blends = buffer_blends(self.properties, &name);
         Some(PostProgram {
             flips: flips(self.properties, &name),
             name,
@@ -955,7 +957,7 @@ impl Loader<'_> {
             program: Some(program),
             buffers,
             blend: None,
-            buffer_blends: buffer_blends(self.properties, &name),
+            buffer_blends,
             mipmaps,
             compute,
             geometry_triangles: 0,
@@ -1047,6 +1049,7 @@ impl Loader<'_> {
             .position(|&b| b >= 2)
             .unwrap_or(buffers.len());
         buffers.truncate(kept);
+        let buffer_blends = buffer_blends(self.properties, &name);
         Some(PostProgram {
             flips: flips(self.properties, &name),
             name,
@@ -1054,7 +1057,7 @@ impl Loader<'_> {
             program: Some(program),
             buffers,
             blend: None,
-            buffer_blends: buffer_blends(self.properties, &name),
+            buffer_blends,
             mipmaps: 0,
             compute: Vec::new(),
             geometry_triangles: triangles,
