@@ -979,6 +979,7 @@ impl Launcher {
             install_cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             install_transfer: Default::default(),
             road_game: None,
+            touch_finger: None,
             auto_launch_after_install: false,
             anim: Default::default(),
             tutorial: Default::default(),
