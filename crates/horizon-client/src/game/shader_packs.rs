@@ -492,6 +492,46 @@ impl Game<'_> {
         }
     }
 
+    /// The renderer's device was lost while a shader pack was running: every pack is dropped
+    /// and the engine's own pipelines take over, so the failures that follow are wgpu's to
+    /// report and the world redraws. The picked pack stays picked (the next launch loads it
+    /// again; the browser's picker turns it off for good).
+    ///
+    /// Returns whether a pack was running, i.e. whether anything was changed: a lost device
+    /// without a pack is not this method's to recover, and the caller ends the run as before.
+    pub(super) fn recover_lost_device_for_shader_pack(&mut self) -> bool {
+        let running = self
+            .renderer
+            .as_ref()
+            .is_some_and(|r| r.has_any_shader_pack());
+        if !running {
+            return false;
+        }
+        let name = self.settings.horizon.shader_pack.clone();
+        log::error!(
+            "shader pack {name}: the graphics device was lost while it ran; disabling it for this session"
+        );
+        self.pack_ids = None;
+        clear_pending_shader_job();
+        if let Some(renderer) = &mut self.renderer {
+            renderer.drop_shader_packs();
+        }
+        if let Some(dimension) = self.renderer.as_ref().and_then(|r| r.shader_pack_dimension()) {
+            self.native_shaders.fallback_dim = Some(dimension);
+        }
+        self.native_shaders.fallback_name = Some(name.clone());
+        // The compatibility shader, when there is one, runs instead of the engine's vanilla
+        // pipelines: a broken pack should not also cost the world its lighting.
+        if cfg!(target_os = "android") && self.apply_android_shader_fallback(&name) {
+            log::info!("shader pack {name}: activated Horizon mobile compatibility shader");
+        }
+        let message = format!(
+            "Shader pack {name} was disabled: the graphics device was lost while it ran. Pick another pack, or turn it back on."
+        );
+        self.system_message(Text::colored(message, 0xFFAA33));
+        true
+    }
+
     /// Clears the crash marker only after the selected pack or safe fallback has
     /// survived its initial window of successfully presented frames.
     #[cfg(target_os = "android")]

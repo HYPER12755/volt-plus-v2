@@ -493,7 +493,7 @@ pub fn dock(
             atlas,
             &Text::literal(line.clone()),
             x + DOCK_INSET,
-            name_y + NOTE_LINE_H * (i as f32 + 1.2),
+            name_y + NOTE_LINE_H * (i as f32 + 1.6),
             with_alpha(style::muted(), alpha),
             true,
         );
@@ -553,6 +553,20 @@ pub fn foot_button(
         w - 4.0,
         color,
     );
+}
+
+/// `text` cut to `width` from the front with an ellipsis: a value gives up its first characters,
+/// not its last, so `2 Chunks` stays `...unks` and never `2 Ch`.
+pub fn fit_end<'a>(atlas: &HudAtlas, text: &'a str, width: f32) -> String {
+    if atlas.font.width(text) <= width {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut start = 0;
+    while start < chars.len() && atlas.font.width(&format!("...{}", chars[start..].iter().collect::<String>())) > width {
+        start += 1;
+    }
+    format!("...{}", chars[start.min(chars.len())..].iter().collect::<String>())
 }
 
 /// `text` cut to `width` with an ellipsis, as a long name gives way to its control.
@@ -700,6 +714,17 @@ mod tests {
         assert_eq!(with_alpha(color, 1.0), color);
         assert_eq!(with_alpha(color, 0.0), 0x0080_4020);
         assert_eq!(with_alpha(color, 0.5) >> 24, 128);
+    }
+
+    /// A value keeps its end: cutting a number from the front leaves its last digit.
+    #[test]
+    fn a_value_that_does_not_fit_keeps_its_end() {
+        let atlas = HudAtlas::boot();
+        assert_eq!(fit_end(&atlas, "2 Chunks", 200.0), "2 Chunks");
+        let cut = fit_end(&atlas, "2 Chunks", 20.0);
+        assert!(cut.starts_with("..."), "{cut}");
+        assert!(cut.ends_with("ks"), "{cut}");
+        assert!(atlas.font.width(&cut) <= 20.0, "{cut}");
     }
 
     /// A description longer than its lines is cut with an ellipsis, and every line fits.

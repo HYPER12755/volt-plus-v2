@@ -1093,25 +1093,22 @@ impl VoltVideoUi {
                     } else {
                         let chip_w = (value_w + 26.0).clamp(48.0, tw);
                         let chip_x = tx + tw - chip_w;
+                        let shown_value = shell::fit_end(atlas, &values, (chip_w - 20.0).max(8.0));
                         crate::graphics_style::fill(
                             batch,
                             atlas,
                             [chip_x, ry + 2.0, chip_w, 16.0],
                             shell::with_alpha(crate::hud::rgba(24, 23, 34, 210), page_alpha),
                         );
-                        crate::graphics_style::ring(
-                            batch,
-                            atlas,
-                            [chip_x, ry + 2.0, chip_w, 16.0],
-                            shell::with_alpha(
-                                if hovered || focused {
-                                    crate::graphics_style::STYLE.header_color
-                                } else {
-                                    crate::hud::rgba(255, 255, 255, 46)
-                                },
-                                page_alpha,
-                            ),
-                        );
+                        // Under the pointer the chip's own edge lights up; no second ring on it.
+                        if hovered || focused {
+                            crate::graphics_style::ring(
+                                batch,
+                                atlas,
+                                [chip_x, ry + 2.0, chip_w, 16.0],
+                                shell::with_alpha(crate::graphics_style::STYLE.header_color, page_alpha),
+                            );
+                        }
                         let arrow = shell::with_alpha(crate::graphics_style::STYLE.description_color, page_alpha);
                         batch.text_styled(
                             atlas,
@@ -1133,7 +1130,7 @@ impl VoltVideoUi {
                         crate::ui::centered_text(
                             batch,
                             atlas,
-                            &Text::literal(values.clone()),
+                            &Text::literal(shown_value),
                             chip_x + 10.0,
                             ry + 6.0,
                             (chip_w - 20.0).max(8.0),

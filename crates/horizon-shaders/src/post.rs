@@ -44,6 +44,17 @@ impl Group {
     }
 }
 
+impl Group {
+    /// Whether a `blend.<program>.<buffer>` key can name this group's buffers at all: the
+    /// composite-style ones write colortex, the shadow ones write shadowcolor.
+    pub fn takes_buffer_blends(self) -> bool {
+        matches!(
+            self,
+            Group::Prepare | Group::Deferred | Group::Composite | Group::Final | Group::ShadowComp
+        )
+    }
+}
+
 /// The samplers whose use turns the shadow pass on (2.5, 6.3).
 const SHADOW_SAMPLERS: [&str; 9] = [
     "shadow",
@@ -862,7 +873,11 @@ impl Loader<'_> {
                 return None;
             }
             let compute = self.compute(&name);
-            let buffer_blends = buffer_blends(self.properties, &name);
+            let buffer_blends = if group.takes_buffer_blends() {
+                buffer_blends(self.properties, &name)
+            } else {
+                Vec::new()
+            };
             return (!compute.is_empty()).then(|| PostProgram {
                 flips: flips(self.properties, &name),
                 name,
@@ -949,7 +964,11 @@ impl Loader<'_> {
             | Group::ShadowComp => self.compute(&name),
             _ => Vec::new(),
         };
-        let buffer_blends = buffer_blends(self.properties, &name);
+        let buffer_blends = if group.takes_buffer_blends() {
+            buffer_blends(self.properties, &name)
+        } else {
+            Vec::new()
+        };
         Some(PostProgram {
             flips: flips(self.properties, &name),
             name,
@@ -1049,7 +1068,11 @@ impl Loader<'_> {
             .position(|&b| b >= 2)
             .unwrap_or(buffers.len());
         buffers.truncate(kept);
-        let buffer_blends = buffer_blends(self.properties, &name);
+        let buffer_blends = if group.takes_buffer_blends() {
+            buffer_blends(self.properties, &name)
+        } else {
+            Vec::new()
+        };
         Some(PostProgram {
             flips: flips(self.properties, &name),
             name,

@@ -19485,6 +19485,18 @@ impl Game<'_> {
         // open, after the key's own effects (`KeyboardHandler.charTyped`).
         self.screen_chars_typed(typed.as_deref());
         if let Err(e) = result {
+            // A shader pack that took the device down costs the pack, not the session:
+            // drop every pack, take the engine's own pipelines, and let this frame be drawn
+            // again without them. On a device that is gone for real the next frame fails
+            // too, and that error ends the run as any other would.
+            if self
+                .renderer
+                .as_ref()
+                .is_some_and(horizon_client::gfx::Renderer::device_lost)
+                && self.recover_lost_device_for_shader_pack()
+            {
+                return;
+            }
             // A frame that failed (a lost device, a surface that would not come back)
             // ended the run: the launcher keeps the shader-launch marker, so a pack still
             // inside its first frames is blamed as it is for a process death.

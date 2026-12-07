@@ -1532,14 +1532,17 @@ impl VoltHorizonUi {
 
         // Group panels first, so their rows read on top of them.
         let mut placed: Vec<f32> = Vec::new();
+        // A group's name sits above its first row, not on it.
+        let mut header_y: Vec<Option<f32>> = Vec::new();
         let mut group_spans: Vec<(f32, f32)> = Vec::new();
         let mut run_y: Option<f32> = None;
         let mut row_y = cols.top - scroll + 4.0;
         for (hdr, _) in &entries {
             let mut next = row_y;
+            header_y.push(hdr.as_ref().map(|_| next));
             if hdr.is_some() {
                 if let Some(start) = run_y.take() {
-                    group_spans.push((start, next - shell::GROUP_GAP));
+                    group_spans.push((start, next - shell::GROUP_GAP / 2.0));
                 }
                 next += shell::GROUP_ROW;
             }
@@ -1565,12 +1568,13 @@ impl VoltHorizonUi {
         for (i, (hdr, entry)) in entries.iter().enumerate() {
             let ry = placed[i];
             if let Some(text) = hdr {
-                if ry + shell::GROUP_ROW > cols.top && ry < cols.bottom {
+                let hy = header_y[i].unwrap_or(ry);
+                if hy + shell::GROUP_ROW > cols.top && hy < cols.bottom {
                     batch.text_styled(
                         atlas,
                         &Text::literal(text.clone()),
                         cols.list_x + 2.0,
-                        ry + 3.0,
+                        hy + 3.0,
                         shell::with_alpha(crate::graphics_style::STYLE.header_color, page_alpha),
                         true,
                     );
@@ -1633,6 +1637,7 @@ impl VoltHorizonUi {
             // A page opens: a chip reading Open. Anything else is a value between arrows, as on
             // Starling's screens.
             let chip_w = (value_w + if is_page { 18.0 } else { 26.0 }).clamp(48.0, tw);
+            let shown_value = shell::fit_end(atlas, &value, (chip_w - 20.0).max(8.0));
             let chip_x = tx + tw - chip_w;
             let chip_y = ry + 2.0;
             let text_color = shell::with_alpha(
@@ -1649,19 +1654,15 @@ impl VoltHorizonUi {
                 [chip_x, chip_y, chip_w, 16.0],
                 shell::with_alpha(crate::hud::rgba(24, 23, 34, 210), page_alpha),
             );
-            crate::graphics_style::ring(
-                batch,
-                atlas,
-                [chip_x, chip_y, chip_w, 16.0],
-                shell::with_alpha(
-                    if over || focused {
-                        crate::graphics_style::STYLE.header_color
-                    } else {
-                        crate::hud::rgba(255, 255, 255, 46)
-                    },
-                    page_alpha,
-                ),
-            );
+            // Under the pointer the chip's own edge lights up; no second ring on top of it.
+            if over || focused {
+                crate::graphics_style::ring(
+                    batch,
+                    atlas,
+                    [chip_x, chip_y, chip_w, 16.0],
+                    shell::with_alpha(crate::graphics_style::STYLE.header_color, page_alpha),
+                );
+            }
             if !is_page {
                 let arrow = shell::with_alpha(crate::graphics_style::STYLE.description_color, page_alpha);
                 batch.text_styled(
@@ -1685,7 +1686,7 @@ impl VoltHorizonUi {
             crate::ui::centered_text(
                 batch,
                 atlas,
-                &Text::literal(value),
+                &Text::literal(shown_value),
                 chip_x + 10.0,
                 chip_y + 4.0,
                 (chip_w - 20.0).max(8.0),

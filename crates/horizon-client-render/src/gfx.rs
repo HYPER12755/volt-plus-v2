@@ -6040,6 +6040,11 @@ impl Renderer {
             .and_then(|(_, p)| p.as_ref())
             .is_some_and(pack_post::PackPost::has_any_pass)
     }
+    /// Whether a shader pack of either kind is loaded, `shaders/` or one of Horizon's own
+    /// (a lost device is blamed on whatever was drawing when it went).
+    pub fn has_any_shader_pack(&self) -> bool {
+        self.pack_post.is_some() || self.native.is_some()
+    }
     /// Drops the running shader pack, of either kind.
     pub fn drop_shader_packs(&mut self) {
         self.pack_post = None;
