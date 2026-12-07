@@ -1101,6 +1101,7 @@ fn horizon_tab_rows(tab: HorizonTab, s: &Settings) -> Vec<HorizonRow> {
                 page_entry(Page::Mods, "horizon.pages.open.mods", "Manage installed Volt+ client modifications and mod settings."),
                 HorizonRow::Header("Quick Toggles"),
                 extra_entry(ExtraItem::DiscordPresence),
+                extra_entry(ExtraItem::DiscordOverlay),
             ];
             if !s.extras.no_ai {
                 v.push(page_entry(Page::Agent, "horizon.pages.open.agent", "Configure local AI agent control and MCP bridges."));
@@ -1135,6 +1136,7 @@ fn horizon_tab_rows(tab: HorizonTab, s: &Settings) -> Vec<HorizonRow> {
                 HorizonRow::Header("Mods & Integration"),
                 page_entry(Page::Mods, "horizon.pages.open.mods", "Manage installed Volt+ client modifications and mod settings."),
                 extra_entry(ExtraItem::DiscordPresence),
+                extra_entry(ExtraItem::DiscordOverlay),
                 HorizonRow::Header("AI & Automation"),
             ];
             if !s.extras.no_ai {

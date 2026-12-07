@@ -2738,9 +2738,13 @@ impl OptionsUi {
                         open("horizon.pages.open.extras", Page::Extras),
                         Some(open("horizon.pages.open.mods", Page::Mods)),
                     ),
-                    // No AI hides the AI Agent page and everything AI.
                     Row::Buttons(
                         self.extra_button(s, crate::extras::Item::DiscordPresence),
+                        Some(self.extra_button(s, crate::extras::Item::DiscordOverlay)),
+                    ),
+                    // No AI hides the AI Agent page and everything AI.
+                    Row::Buttons(
+                        None,
                         Some(if s.extras.no_ai {
                             self.extra_button(s, crate::extras::Item::NoAi)
                         } else {
@@ -4808,6 +4812,8 @@ impl OptionsUi {
                             if let Some(name) = item.key_name() {
                                 self.selected_key = Some(name);
                             } else {
+                                // The Discord headroom switch changes the graphics options the
+                                // moment it goes on (`Game::apply_discord_overlay`).
                                 item.cycle(&mut s.extras, right);
                                 events.push(Event::Changed);
                             }

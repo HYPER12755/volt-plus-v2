@@ -183,6 +183,11 @@ pub use horizon_items::random_sequences;
 
 pub use horizon_client_render::{android_gamepad, android_runtime, file_lock, keypad, touch};
 
+// The Android binary (`android_main.rs`) is this crate's own sources plus `#[path]` modules
+// compiled again in its crate; they name the library by this path, as they do from outside it.
+#[cfg(target_os = "android")]
+extern crate self as horizon_client;
+
 #[cfg(test)]
 #[path = "android/device_preferences.rs"]
 mod android_device_preferences;

@@ -4,15 +4,147 @@ use horizon_client::discord_presence::{
     self as presence, Dimension, Play, PresenceDetails, ReplayView, Status,
 };
 
+/// How often the card is rebuilt when nothing cheap changed (the clock's day, a heart).
+const PRESENCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What the card was last built from, and when: the fields below are compared each frame,
+/// so the world lookup and the strings only happen when the card may have changed.
+pub(super) struct DiscordPresenceState {
+    key: Option<DiscordPresenceKey<'static>>,
+    published_at: Option<std::time::Instant>,
+}
+
+impl Default for DiscordPresenceState {
+    fn default() -> Self {
+        Self {
+            key: None,
+            published_at: None,
+        }
+    }
+}
+
+/// The parts of the card that can be compared without building it.
+struct DiscordPresenceKey<'a> {
+    enabled: bool,
+    title: bool,
+    replay: bool,
+    dimension: u8,
+    mode: u8,
+    players: usize,
+    // Borrowed while it is being compared, owned once it is the last one (`Cow` compares by
+    // content, so the two forms are never different keys).
+    world: std::borrow::Cow<'a, str>,
+    recording: bool,
+    music: Option<String>,
+}
+
+impl DiscordPresenceKey<'_> {
+    /// Whether `other` shows the same card. Written out because the two keys are made for
+    /// different lifetimes and a derived `PartialEq` only compares a key with itself.
+    fn same(&self, other: &DiscordPresenceKey<'_>) -> bool {
+        self.enabled == other.enabled
+            && self.title == other.title
+            && self.replay == other.replay
+            && self.dimension == other.dimension
+            && self.mode == other.mode
+            && self.players == other.players
+            && self.world.as_ref() == other.world.as_ref()
+            && self.recording == other.recording
+            && self.music.as_deref() == other.music.as_deref()
+    }
+    /// The same key with its world name owned, for the frame after this one.
+    fn into_owned(self) -> DiscordPresenceKey<'static> {
+        DiscordPresenceKey {
+            enabled: self.enabled,
+            title: self.title,
+            replay: self.replay,
+            dimension: self.dimension,
+            mode: self.mode,
+            players: self.players,
+            world: std::borrow::Cow::Owned(self.world.into_owned()),
+            recording: self.recording,
+            music: self.music,
+        }
+    }
+}
+
 impl Game<'_> {
+    /// Who the player is with, which the card names and the party size counts.
+    fn presence_play(&self) -> Play {
+        if let Some(host) = &self.lan {
+            Play::Hosting {
+                players: 1 + host.hub.guests.len(),
+            }
+        } else if let Some(server) = &self.integrated {
+            match (server.published(), &self.remote) {
+                (Some(_), Some(remote)) => Play::Hosting {
+                    players: remote.player_count(),
+                },
+                _ => Play::Singleplayer,
+            }
+        } else if let Some(remote) = &self.remote {
+            Play::Multiplayer {
+                players: remote.player_count(),
+            }
+        } else {
+            Play::Singleplayer
+        }
+    }
     /// Each frame: only a change reaches the presence thread.
+    ///
+    /// Building the card costs a world lookup (the biome under the player) and a few strings,
+    /// which is fine a few times a second and wasteful at a phone's 120 Hz, so it is only
+    /// rebuilt when something it shows may have changed, or every [`PRESENCE_INTERVAL`].
     pub(super) fn update_discord_presence(&self) {
         // One Discord status per computer: P1's, not a splitscreen player's.
         if self.options.split_guest {
             return;
         }
+        let now = std::time::Instant::now();
+        let key = self.discord_presence_key();
+        {
+            let mut last = self.discord_presence_state.borrow_mut();
+            let due = last
+                .published_at
+                .is_none_or(|at| now.duration_since(at) >= PRESENCE_INTERVAL);
+            if !due && last.key.as_ref().is_some_and(|last| last.same(&key)) {
+                return;
+            }
+            last.key = Some(key.into_owned());
+            last.published_at = Some(now);
+        }
         let (status, details) = self.discord_status_and_details();
         presence::set_detailed(status, details);
+    }
+
+    /// A cheap summary of everything the card shows, except the fields only the built card
+    /// knows: recomputed per frame without touching the world.
+    fn discord_presence_key(&self) -> DiscordPresenceKey {
+        let play = self.presence_play();
+        let players = match play {
+            presence::Play::Singleplayer => 0,
+            presence::Play::Multiplayer { players } | presence::Play::Hosting { players } => players,
+        };
+        DiscordPresenceKey {
+            enabled: self.settings.extras.discord_presence,
+            title: self.title.is_some(),
+            replay: self.replay.is_some(),
+            dimension: match self.dim {
+                Dim::Overworld => 0,
+                Dim::Nether => 1,
+                Dim::End => 2,
+            },
+            mode: match self.mode {
+                horizon_client::command::args::GameMode::Survival => 0,
+                horizon_client::command::args::GameMode::Creative => 1,
+                horizon_client::command::args::GameMode::Adventure => 2,
+                horizon_client::command::args::GameMode::Spectator => 3,
+            },
+            players,
+            world: std::borrow::Cow::Borrowed(&self.level.name),
+            recording: horizon_client::replay::global_recorder().status().active,
+            music: horizon_client::internet_music::now_playing_for_discord(),
+        }
     }
 
     fn discord_status_and_details(&self) -> (Status, PresenceDetails) {
@@ -62,24 +194,7 @@ impl Game<'_> {
                 },
             );
         }
-        let play = if let Some(host) = &self.lan {
-            Play::Hosting {
-                players: 1 + host.hub.guests.len(),
-            }
-        } else if let Some(server) = &self.integrated {
-            match (server.published(), &self.remote) {
-                (Some(_), Some(remote)) => Play::Hosting {
-                    players: remote.player_count(),
-                },
-                _ => Play::Singleplayer,
-            }
-        } else if let Some(remote) = &self.remote {
-            Play::Multiplayer {
-                players: remote.player_count(),
-            }
-        } else {
-            Play::Singleplayer
-        };
+        let play = self.presence_play();
         let is_multiplayer = matches!(play, Play::Multiplayer { .. });
         let (server_name, server_address, server_brand, ping_ms) = if is_multiplayer {
             let remote = self.remote.as_ref();

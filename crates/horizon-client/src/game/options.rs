@@ -658,10 +658,15 @@ impl Game<'_> {
             } else {
                 InactivityFpsLimit::Afk
             },
+            // A phone's window never reports itself minimised (`is_minimized` is always `None`),
+            // and the Discord app in front of the game keeps the window focused in the event
+            // loop: a game hidden behind another app is drawn at the background cap instead of
+            // at its full rate with nobody watching.
             iconified: self
                 .window
                 .as_ref()
-                .is_some_and(|w| w.is_minimized().unwrap_or(false)),
+                .is_some_and(|w| w.is_minimized().unwrap_or(false))
+                || cfg!(target_os = "android") && crate::device_runtime::out_of_sight(),
             focused: self.focused,
             // Window.isExclusiveFullscreen.
             exclusive_fullscreen: self
@@ -689,11 +694,15 @@ impl Game<'_> {
             return;
         }
         let limit = self.framerate_limit();
+        // Precise pacing spin-waits the last half millisecond of every frame, which on a phone
+        // is a core held busy for nothing: the thermal headroom it burns is what turns into
+        // stutter a minute into the session. Android always sleeps (`SleepingClock`), whatever
+        // the option says; the desktop keeps both.
         match self.settings.horizon.pacing {
-            horizon_client::graphics::Pacing::Precise => {
+            horizon_client::graphics::Pacing::Precise if !cfg!(target_os = "android") => {
                 horizon_client::window::end_frame(&mut self.limiter, limit, &mut self.frame_clock)
             }
-            horizon_client::graphics::Pacing::Efficient => {
+            _ => {
                 let mut clock = horizon_client::window::SleepingClock(self.frame_clock);
                 horizon_client::window::end_frame(&mut self.limiter, limit, &mut clock);
             }

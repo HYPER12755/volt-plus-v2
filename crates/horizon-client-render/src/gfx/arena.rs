@@ -495,6 +495,12 @@ impl Arena {
         self.spare.clear();
         self.closing = None;
     }
+    /// Gives back the buffers kept for the next page (`spare`), without touching the pages
+    /// that hold live meshes. A phone that is short of memory asks for this
+    /// (`Renderer::release_memory`); they come back with the next allocation.
+    pub fn drop_spares(&mut self) {
+        self.spare.clear();
+    }
 }
 
 /// `create_buffer` with an out-of-memory failure returned instead of raised

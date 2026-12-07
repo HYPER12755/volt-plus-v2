@@ -198,6 +198,20 @@ pub fn diagnostics() -> serde_json::Value {
     })
 }
 
+/// The window behind another app (the Discord app in front, a picture-in-picture game): the
+/// window system may still give it a focused window, so nothing pauses, but it draws no frame
+/// the player can see. Shared with the game's frame limiter, which then caps like a background
+/// window instead of spinning at 120 Hz behind the other app.
+static OUT_OF_SIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_out_of_sight(hidden: bool) {
+    OUT_OF_SIGHT.store(hidden, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn out_of_sight() -> bool {
+    OUT_OF_SIGHT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Release sensor delivery and hint sessions immediately when the window loses focus.
 pub fn suspend() {
     let _ = gyro(false, 1.0, 0);

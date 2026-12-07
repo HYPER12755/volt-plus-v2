@@ -139,6 +139,12 @@ pub struct Config {
     pub volt_fullscreen_default_v1: bool,
     #[serde(default)]
     pub dashboard_tutorial_done: bool,
+    /// Play with Discord on top. Discord's own overlay and voice-chat bubbles cost the game a
+    /// lot of its frame time while they draw over it, so this session is set up for headroom:
+    /// the extras that buy the most frames (`apply_experimental_to_game`) and a short render
+    /// distance are turned down here, and the remember-to-press switch is on.
+    #[serde(default)]
+    pub discord_overlay_mode: bool,
 }
 
 fn default_scene_gyro() -> u32 { 150 }
@@ -193,6 +199,7 @@ impl Default for Config {
             custom_wallpaper_is_video: false,
             volt_fullscreen_default_v1: true,
             dashboard_tutorial_done: false,
+            discord_overlay_mode: false,
         }
     }
 }
@@ -434,6 +441,32 @@ impl Config {
         }
         settings.horizon.cave_culling = true;
         settings.horizon.entity_culling = true;
+        // Precise pacing spin-waits the end of every frame; on a phone that is a core busy for
+        // nothing, and the heat it makes is the stutter that follows. Battery Mode already asks
+        // for VSync, so the sleeping clock is what keeps the frame on time.
+        settings.horizon.pacing = horizon_client::graphics::Pacing::Efficient;
+        // Playing with Discord on top of the game (voice chat, the overlay) leaves far less room
+        // for frames: whatever else this settings page does, that session never has to pay for
+        // animated textures' re-uploads, a blurred backdrop, view bobbing and a long render
+        // distance at once. Applied when the switch goes on, so turning any of them back up
+        // inside the game afterwards is the player's choice and stays.
+        if self.discord_overlay_mode {
+            settings.horizon.animated_textures = false;
+            settings.menu_blur = 0;
+            settings.view_bobbing = false;
+            settings.render_distance = settings.render_distance.min(12);
+            settings.simulation_distance = settings.simulation_distance.min(8);
+            settings.horizon.entity_culling = true;
+            // Read and write under the settings page (`horizon-touch.json`), where the game's
+            // touch overlay keeps them.
+            let touch_path = game.join("horizon-touch.json");
+            let mut touch = horizon_client::touch::Settings::load_from(&touch_path);
+            if !touch.overlay_show_in_gameplay || touch.overlay_hide_in_menus {
+                touch.overlay_show_in_gameplay = true;
+                touch.overlay_hide_in_menus = false;
+                let _ = touch.save_to(&touch_path);
+            }
+        }
         if !(self.render_scale.percent() == 100 && settings.horizon.resolution_scale > 100) {
             settings.horizon.resolution_scale = self.render_scale.percent().clamp(25, 100);
         }

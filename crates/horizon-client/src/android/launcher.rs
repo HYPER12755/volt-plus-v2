@@ -1852,6 +1852,8 @@ impl Launcher {
                 }
             };
             self.game = Some(game);
+            // A new game starts with its window in sight: the hidden flag is the game's own.
+            crate::device_runtime::set_out_of_sight(false);
             self.run_game_guarded(events, |g| g.resumed(events));
             self.restore_launcher(events);
             self.configure_screen();
@@ -1944,6 +1946,21 @@ impl ApplicationHandler for Launcher {
         let _ = crate::device_runtime::gyro(false, 1.0, 0);
         if let Some(renderer) = &mut self.renderer {
             renderer.suspend_surface();
+            // Another app is in front: hand back every cache the launcher remakes on return, so
+            // being backgrounded is not what makes Android kill the process.
+            renderer.release_memory();
+        }
+    }
+    /// `onLowMemory`: give the renderer's rebuildable caches back before Android kills us.
+    fn memory_warning(&mut self, events: &ActiveEventLoop) {
+        crate::diagnostics::heartbeat("low_memory", || serde_json::json!({}));
+        if self.game.is_some() {
+            self.run_game_guarded(events, |g| g.memory_warning(events));
+            self.restore_launcher(events);
+            return;
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.release_memory();
         }
     }
     fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -1956,6 +1973,7 @@ impl ApplicationHandler for Launcher {
         if let WindowEvent::Focused(focused) = &event {
             self.focused = *focused;
             if *focused { self.configure_screen(); }
+            crate::device_runtime::set_out_of_sight(!*focused);
         }
         if self.game.is_some() {
             self.run_game_guarded(events, |g| g.window_event(events, id, event));

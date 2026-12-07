@@ -84,6 +84,12 @@ public final class DiscordPresence {
     private static boolean explained;
     /** Whether the player has already been told the card is up. Said once, like a failure. */
     private static boolean announced;
+    /** The card Discord last took (or was last handed), so an unchanged one costs no binder. */
+    private static String sentCard;
+    /** The frame to hand Discord once the looper is free: publishes are coalesced to the latest. */
+    private static String queuedFrame;
+    private static boolean flushPosted;
+    private static String lastQueued;
 
     private DiscordPresence() {}
 
@@ -105,21 +111,71 @@ public final class DiscordPresence {
                 });
     }
 
-    /** Starts binding before any card exists, so DISCORD is ready when the first one arrives. */
+    /**
+     * Coalesced publish: the latest card only, at most one binder round trip per looper turn.
+     * Called by the game (its own thread posts here); never rebinds on a card, never blocks.
+     */
+    public static void publishLatest(Context context, String json) {
+        if (context == null || json == null || json.isEmpty()) {
+            return;
+        }
+        remember(context);
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            latest(json);
+        } else {
+            MAIN.post(() -> latest(json));
+        }
+    }
+
+    /** `publishLatest` on the main looper: no binding, no blocking, one frame per looper turn. */
+    private static void latest(String json) {
+        card = json;
+        wanted = true;
+        if (!bound) {
+            // Discord is not there (or was killed): bind once, and the READY resends the card.
+            bind();
+            return;
+        }
+        if (!ready) {
+            return;
+        }
+        String activity = level == 0 ? json : reduced(json, level);
+        if (activity == null || activity.equals(sentCard)) {
+            return;
+        }
+        queuedFrame = cardFrame(activity);
+        lastQueued = activity;
+        if (!flushPosted) {
+            flushPosted = true;
+            MAIN.post(DiscordPresence::flushQueued);
+        }
+    }
+
+    /**
+     * Starts binding before any card exists, so Discord is ready when the first one arrives.
+     * Idempotent: a repeat call while the service is already connected does nothing at all,
+     * because unbinding and rebinding Discord's service is a binder round trip that can take
+     * the game down with it (a Discord process the binding restarted).
+     */
     public static void start(Context context) {
         if (context == null) {
             return;
         }
         remember(context);
-        MAIN.post(
-                () -> {
-                    wanted = true;
-                    if (!bound) {
-                        bind();
-                    } else if (ready && card != null) {
-                        send();
-                    }
-                });
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            startOrResend();
+        } else {
+            MAIN.post(DiscordPresence::startOrResend);
+        }
+    }
+
+    private static void startOrResend() {
+        wanted = true;
+        if (!bound) {
+            bind();
+        } else if (ready && card != null) {
+            send();
+        }
     }
 
     /** Removes the card and lets Discord's service go. Safe from the game thread. */
@@ -131,6 +187,11 @@ public final class DiscordPresence {
                     card = null;
                     wanted = false;
                     level = 0;
+                    sentCard = null;
+                    queuedFrame = null;
+                    lastQueued = null;
+                    flushPosted = false;
+                    MAIN.removeCallbacks(DiscordPresence::flushQueued);
                     if (ready) {
                         flush(clearFrame());
                     }
@@ -275,8 +336,36 @@ public final class DiscordPresence {
         if (activity == null) {
             return;
         }
-        flush(cardFrame(activity));
+        // Discord keeps the card it was given: handing it the same one again is a binder round
+        // trip that changes nothing, and the game pays for it while it draws.
+        if (activity.equals(sentCard)) {
+            return;
+        }
+        if (!flush(cardFrame(activity))) {
+            return;
+        }
+        sentCard = activity;
         announceOnce();
+    }
+
+    /**
+     * Hands Discord every card that arrived since the last looper turn, keeping the latest (with
+     * its level reduction). A game that publishes faster than the binder can take it costs one
+     * frame per turn instead of one per publish.
+     */
+    private static void flushQueued() {
+        flushPosted = false;
+        String frame = queuedFrame;
+        String activity = lastQueued;
+        queuedFrame = null;
+        lastQueued = null;
+        if (frame == null || !ready) {
+            return;
+        }
+        if (flush(frame)) {
+            sentCard = activity;
+            announceOnce();
+        }
     }
 
     /** The card without the fields a client refused: progressively strip optional fields. */
@@ -309,18 +398,21 @@ public final class DiscordPresence {
     }
 
     /** One frame over the binder; a Discord that went away is re-bound, never retried blindly. */
-    private static void flush(String frame) {
+    private static boolean flush(String frame) {
         IDiscordRpcConnection target = connection;
         if (target == null || frame == null) {
-            return;
+            return false;
         }
         try {
             target.sendFrame(frame);
+            return true;
         } catch (Throwable error) {
             Log.i(TAG, "Discord presence dropped: " + error);
             reason = "Discord dropped the connection (" + error.getClass().getSimpleName() + ")";
+            sentCard = null;
             detach();
             retryLater();
+            return false;
         }
     }
 
@@ -359,6 +451,10 @@ public final class DiscordPresence {
 
     private static void detach() {
         ready = false;
+        sentCard = null;
+        queuedFrame = null;
+        lastQueued = null;
+        flushPosted = false;
         IDiscordRpcConnection closing = connection;
         connection = null;
         service = null;

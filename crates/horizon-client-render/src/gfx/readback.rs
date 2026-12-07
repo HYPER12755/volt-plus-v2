@@ -66,6 +66,17 @@ impl Readback {
         self.texture.clone()
     }
 
+    /// Forgets the texture a screenshot drew into and the blitter kept beside it: a phone
+    /// asking for memory back (`Renderer::release_memory`) rebuilds both on the next one.
+    /// A frame already drawn into the texture still reaches the swapchain; only the blitter
+    /// (one pipeline, remade on use) goes before it does.
+    pub fn release(&mut self) {
+        if !self.drawn {
+            self.texture = None;
+        }
+        self.blitter = None;
+    }
+
     /// Draws the frame `target` gave onto the swapchain image `surface`; nothing
     /// when this frame drew straight into it.
     pub fn present(
