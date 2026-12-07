@@ -15679,10 +15679,7 @@ impl Game<'_> {
             // A settings page owns the whole screen: its plate and its list take the touches,
             // so the gameplay controls drawn over them read as part of the page and swallow
             // taps meant for its rows. Only the floating menu stays, as the way back out.
-            let on_settings_screen = matches!(
-                self.screen,
-                Screen::Options | Screen::Mod | Screen::CreateWorld | Screen::Worlds
-            );
+            let on_settings_screen = matches!(self.screen, Screen::Options | Screen::Mod);
             let show_controls = (!in_menu || !on_settings_screen)
                 && (!in_menu
                     || self.pad.touch.settings.overlay_show_controls_in_menus
