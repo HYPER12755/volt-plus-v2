@@ -1740,10 +1740,9 @@ impl VoltHorizonUi {
             crate::widgets::widget_cursor(over && live, live);
         }
         if entries.is_empty() {
-            let none = lang::get("No settings match.");
             batch.text_styled(
                 atlas,
-                &none,
+                &Text::literal(lang::get("No settings match.")),
                 cols.list_x + 2.0,
                 cols.top + 4.0,
                 shell::with_alpha(crate::graphics_style::STYLE.description_color, page_alpha),

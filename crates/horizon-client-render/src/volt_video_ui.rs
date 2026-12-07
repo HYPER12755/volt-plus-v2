@@ -1067,9 +1067,8 @@ impl VoltVideoUi {
                         described = Some(*entry);
                     }
                     let (captions, mut values) = split_caption_and_value(entry.item, s, false);
-                    let _ = &mut values;
-                    if item_blocked(entry.item, s).is_some() {
-                        values = blocked.clone().unwrap_or_default();
+                    if let Some(why) = blocked {
+                        values = why.to_owned();
                     }
                     let (tx, tw) = cols.track();
                     let ctrl_rect = [tx, ry + 2.0, tw, 16.0];
@@ -1235,7 +1234,7 @@ impl VoltVideoUi {
                 &cols,
                 &split_caption_and_value(entry.item, s, false).0,
                 entry.text,
-                entry.cost,
+                Some(entry.cost),
                 alpha,
             );
         }
