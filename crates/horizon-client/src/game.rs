@@ -15676,12 +15676,20 @@ impl Game<'_> {
             self.pad.touch.in_inventory =
                 matches!(self.screen, Screen::Inventory | Screen::Creative);
             let waiting_for_key = self.screen == Screen::Options && self.options_waiting_for_key();
-            let show_controls = (!in_menu
-                || self.pad.touch.settings.overlay_show_controls_in_menus
-                || self.pad.touch.has_menu_visible_custom()
-                // A button the player can still see in a GUI needs the HUD layer drawn
-                // on top of that GUI instead of vanishing with it.
-                || self.pad.touch.has_menu_visible_controls())
+            // A settings page owns the whole screen: its plate and its list take the touches,
+            // so the gameplay controls drawn over them read as part of the page and swallow
+            // taps meant for its rows. Only the floating menu stays, as the way back out.
+            let on_settings_screen = matches!(
+                self.screen,
+                Screen::Options | Screen::Mod | Screen::CreateWorld | Screen::Worlds
+            );
+            let show_controls = (!in_menu || !on_settings_screen)
+                && (!in_menu
+                    || self.pad.touch.settings.overlay_show_controls_in_menus
+                    || self.pad.touch.has_menu_visible_custom()
+                    // A button the player can still see in a GUI needs the HUD layer drawn
+                    // on top of that GUI instead of vanishing with it.
+                    || self.pad.touch.has_menu_visible_controls())
                 && !waiting_for_key
                 && (!self.ui.hide_gui || in_menu)
                 && self.replay.is_none();

@@ -81,6 +81,7 @@ pub mod screen_effects;
 pub mod sculk;
 pub mod section_mask;
 pub mod settings;
+pub mod settings_shell;
 pub mod shader_options;
 pub mod shader_pack_list;
 pub mod signs;

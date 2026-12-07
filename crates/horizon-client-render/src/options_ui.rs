@@ -3881,7 +3881,7 @@ impl OptionsUi {
         }
         if self.page() == Page::Video {
             self.size = (w, h);
-            self.volt_video.draw(
+            self.volt_video.draw_shell(
                 s,
                 batch,
                 atlas,
@@ -3909,7 +3909,7 @@ impl OptionsUi {
         }
         if self.page() == Page::Horizon {
             self.size = (w, h);
-            self.volt_horizon.draw(
+            self.volt_horizon.draw_shell(
                 s,
                 batch,
                 atlas,

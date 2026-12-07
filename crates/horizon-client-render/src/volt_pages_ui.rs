@@ -1196,6 +1196,9 @@ enum LaidHorizonRow {
 }
 
 pub struct VoltHorizonUi {
+    /// Everything that moves on the screen: its slide in, the page cross-fade, the page list's
+    /// lit plate, the list's eased scroll (`settings_shell::Motion`).
+    pub motion: crate::settings_shell::Motion,
     pub tab: HorizonTab,
     pub scroll: ui::Scroll,
     pub focus: Option<HorizonFocus>,
@@ -1214,6 +1217,7 @@ pub struct VoltHorizonUi {
 impl Default for VoltHorizonUi {
     fn default() -> Self {
         Self {
+            motion: crate::settings_shell::Motion::default(),
             tab: HorizonTab::General,
             scroll: ui::Scroll::default(),
             focus: None,
@@ -1233,6 +1237,7 @@ impl Default for VoltHorizonUi {
 
 impl VoltHorizonUi {
     pub fn reset(&mut self) {
+        self.motion.open();
         self.scroll = ui::Scroll::default();
         self.focus = None;
         self.inspected = None;
@@ -1262,6 +1267,9 @@ impl VoltHorizonUi {
             self.scroll.amount = 0.0;
             self.visual_scroll = None;
             self.inspected = None;
+            // The shell cross-fades the list and glides the page list's lit plate there.
+            self.motion.page_changed();
+            self.motion.jump_scroll(0.0);
         }
     }
 
@@ -1449,6 +1457,329 @@ impl VoltHorizonUi {
             let init = if dt > 0.0 { target * 0.25 } else { target };
             cache.push((key, init));
             init
+        }
+    }
+
+    /// The screen drawn on the shared shell (`settings_shell`), as Starling's own pages are: the
+    /// plate with the open page's name, groups on their own panel, a ruled row between two
+    /// settings, the strip under it naming the hovered setting, and the page list's lit plate
+    /// gliding to the page just picked.
+    ///
+    /// Everything that moves is stepped from the frame's `dt` (`settings_shell::follow`), so the
+    /// same motion plays at 30 or 120 frames a second, and a page change cross-fades the list
+    /// rather than cutting it.
+    pub fn draw_shell(
+        &mut self,
+        s: &Settings,
+        batch: &mut HudBatch,
+        atlas: &HudAtlas,
+        cursor: (f32, f32),
+        in_world: bool,
+        search: &mut ui::EditBox,
+        binding_key: Option<&'static str>,
+    ) {
+        use crate::settings_shell as shell;
+
+        let now = Instant::now();
+        let opened = *self.opened_at.get_or_insert(now);
+        let dt = self
+            .last_frame
+            .replace(now)
+            .map_or(0.0, |prev| now.saturating_duration_since(prev).as_secs_f32().min(0.05));
+        if now.saturating_duration_since(opened).as_secs_f32() < dt {
+            self.motion.open();
+        }
+
+        let (w, h) = (batch.width, batch.height);
+        let geom = Self::geometry(w, h);
+        let cols = shell::Columns::of(w, h, HorizonTab::ALL.len());
+        let _ = &geom;
+
+        let (header, entries) = self.filtered_rows(s, &search.value);
+        let scroll_target = self.scroll.amount;
+        let lit_index = HorizonTab::ALL
+            .iter()
+            .position(|t| *t == self.tab)
+            .unwrap_or(0);
+        let lit_target = cols.pages_top + lit_index as f32 * shell::PAGE_STEP;
+        self.motion.step(dt, lit_target, scroll_target);
+
+        let alpha = self.motion.alpha();
+        let dx = self.motion.slide_x();
+        let page_alpha = alpha * (0.25 + 0.75 * self.motion.page);
+
+        // The backdrop, then the two plates the screen is made of.
+        shell::backdrop(batch, atlas, in_world, alpha);
+        shell::panels(batch, atlas, &cols, alpha);
+        shell::mark(
+            batch,
+            atlas,
+            &cols,
+            lang::get("Volt+ Settings"),
+            dx,
+            alpha,
+        );
+        shell::plate(batch, atlas, &cols, &header, alpha);
+        shell::search_field(
+            search,
+            batch,
+            atlas,
+            &cols,
+            cursor,
+            self.focus == Some(HorizonFocus::Search),
+            dx,
+            alpha,
+        );
+
+        // The page list: the lit plate glides between pages, so it is painted on both.
+        let searching = !search.value.trim().is_empty();
+        for (i, tab) in HorizonTab::ALL.iter().enumerate() {
+            let rect = cols.page_rect(i);
+            let place_y = cols.pages_top + i as f32 * shell::PAGE_STEP;
+            let lit = (1.0 - ((self.motion.lit_y - place_y) / shell::PAGE_STEP).abs()).clamp(0.0, 1.0);
+            shell::page_tab(
+                batch,
+                atlas,
+                rect,
+                tab.label(),
+                (true, !searching && *tab == self.tab, self.focus == Some(HorizonFocus::Tab(*tab))),
+                cursor,
+                dx,
+                alpha,
+                lit,
+            );
+        }
+
+        // The list, on the plate: groups on their own panel, a rule between two settings of one.
+        let list_verts = batch.vertices.len();
+        let target_mark = crate::widgets::targets_mark();
+        let (_, _, content_h) = self.build_list_rows(s, &geom, &search.value, 0.0);
+        let scroll = if self.scroll.held() {
+            self.scroll.amount
+        } else {
+            self.motion.scroll
+        };
+        let max_scroll = (content_h - (cols.bottom - cols.top)).max(0.0);
+        let scroll = scroll.clamp(0.0, max_scroll);
+
+        // Group panels first, so their rows read on top of them.
+        let mut placed: Vec<f32> = Vec::new();
+        let mut group_spans: Vec<(f32, f32)> = Vec::new();
+        let mut run_y: Option<f32> = None;
+        let mut row_y = cols.top - scroll + 4.0;
+        for (hdr, _) in &entries {
+            let mut next = row_y;
+            if hdr.is_some() {
+                if let Some(start) = run_y.take() {
+                    group_spans.push((start, next - shell::GROUP_GAP));
+                }
+                next += shell::GROUP_ROW;
+            }
+            if run_y.is_none() {
+                run_y = Some(next);
+            }
+            placed.push(next);
+            next += shell::ROW;
+            row_y = next;
+        }
+        if let Some(start) = run_y.take() {
+            group_spans.push((start, row_y));
+        }
+        for (top, bottom) in &group_spans {
+            if *bottom > cols.top && *top < cols.bottom {
+                shell::group_panel(batch, atlas, &cols, *top, bottom - top, page_alpha);
+            }
+        }
+
+        let mut dock_entry: Option<HorizonEntry> = None;
+        let mut first_entry: Option<HorizonEntry> = None;
+        let mut previous_header = false;
+        for (i, (hdr, entry)) in entries.iter().enumerate() {
+            let ry = placed[i];
+            if let Some(text) = hdr {
+                if ry + shell::GROUP_ROW > cols.top && ry < cols.bottom {
+                    batch.text_styled(
+                        atlas,
+                        &Text::literal(text.clone()),
+                        cols.list_x + 2.0,
+                        ry + 3.0,
+                        shell::with_alpha(crate::graphics_style::STYLE.header_color, page_alpha),
+                        true,
+                    );
+                }
+            }
+            if ry + shell::ROW < cols.top || ry > cols.bottom {
+                previous_header = hdr.is_some();
+                continue;
+            }
+            if first_entry.is_none() {
+                first_entry = Some(*entry);
+            }
+            // A rule over every row but a group's first.
+            if !hdr.is_some() && !previous_header {
+                crate::graphics_style::fill(
+                    batch,
+                    atlas,
+                    [cols.list_x + 8.0, ry, cols.list_w - 16.0, 1.0],
+                    shell::with_alpha(crate::hud::rgba(255, 255, 255, 26), page_alpha),
+                );
+            }
+            previous_header = hdr.is_some();
+
+            let row = [cols.list_x, ry, cols.list_w, shell::ROW];
+            let live = Self::entry_live(entry, s);
+            let focused = self.focus == Some(HorizonFocus::Item(entry.item));
+            let selected = self.inspected == Some(entry.item);
+            let over = crate::ui::hovered(cursor, row[0], row[1], row[2], row[3]);
+            let hv = Self::smooth_hover(
+                &mut self.row_hover,
+                entry.item,
+                if over || focused || selected { 1.0 } else { 0.0 },
+                dt,
+            );
+            if hv > 0.01 {
+                crate::graphics_style::fill(
+                    batch,
+                    atlas,
+                    [row[0] + 2.0, ry + 1.0, row[2] - 4.0, shell::ROW - 2.0],
+                    shell::with_alpha(crate::hud::rgba(255, 255, 255, 34), page_alpha * hv),
+                );
+            }
+            if selected || focused {
+                crate::graphics_style::fill(
+                    batch,
+                    atlas,
+                    [row[0] + 3.0, ry + 3.0, 2.0, shell::ROW - 6.0],
+                    shell::with_alpha(crate::graphics_style::STYLE.header_color, page_alpha),
+                );
+            }
+            if over {
+                dock_entry = Some(*entry);
+            }
+
+            let caption = Self::entry_caption(entry);
+            let value = Self::entry_value(entry, s, binding_key);
+            let (tx, tw) = cols.track();
+            let value_w = atlas.font.width(&value);
+            let is_page = matches!(entry.item, HorizonItem::OpenPage(_));
+            // A page opens: a chip reading Open. Anything else is a value between arrows, as on
+            // Starling's screens.
+            let chip_w = (value_w + if is_page { 18.0 } else { 26.0 }).clamp(48.0, tw);
+            let chip_x = tx + tw - chip_w;
+            let chip_y = ry + 2.0;
+            let text_color = shell::with_alpha(
+                if live { crate::graphics_style::STYLE.title_color } else { crate::graphics_style::STYLE.description_color },
+                page_alpha,
+            );
+            crate::graphics_style::fill(
+                batch,
+                atlas,
+                [chip_x, chip_y, chip_w, 16.0],
+                shell::with_alpha(crate::hud::rgba(24, 23, 34, 210), page_alpha),
+            );
+            crate::graphics_style::ring(
+                batch,
+                atlas,
+                [chip_x, chip_y, chip_w, 16.0],
+                shell::with_alpha(
+                    if over || focused {
+                        crate::graphics_style::STYLE.header_color
+                    } else {
+                        crate::hud::rgba(255, 255, 255, 46)
+                    },
+                    page_alpha,
+                ),
+            );
+            if !is_page {
+                let arrow = shell::with_alpha(crate::graphics_style::STYLE.description_color, page_alpha);
+                batch.text_styled(atlas, &Text::literal("<"), chip_x + 5.0, chip_y + 4.0, arrow, false);
+                let gt = atlas.font.width(">");
+                batch.text_styled(
+                    atlas,
+                    &Text::literal(">"),
+                    chip_x + chip_w - gt - 5.0,
+                    chip_y + 4.0,
+                    arrow,
+                    false,
+                );
+            }
+            crate::ui::centered_text(
+                batch,
+                atlas,
+                &Text::literal(value),
+                chip_x + 10.0,
+                chip_y + 4.0,
+                (chip_w - 20.0).max(8.0),
+                text_color,
+            );
+            let name_max = (chip_x - (cols.list_x + shell::INSET) - 6.0).max(24.0);
+            let shown = shell::fit(atlas, &caption, name_max);
+            batch.text_styled(
+                atlas,
+                &Text::literal(shown.to_owned()),
+                cols.list_x + shell::INSET,
+                ry + ((shell::ROW - 8.0) / 2.0).floor(),
+                text_color,
+                true,
+            );
+            crate::widgets::record_as(&caption, row, live, crate::widgets::Kind::Button);
+            crate::widgets::narratable(|| {
+                crate::widgets::Narratable::button(caption.clone(), row, live)
+                    .hovered(over)
+                    .focused(focused)
+            });
+            crate::widgets::widget_cursor(over && live, live);
+        }
+        if entries.is_empty() {
+            batch.text_styled(
+                atlas,
+                &Text::literal(lang::get("No settings match.")),
+                cols.list_x + 2.0,
+                cols.top + 4.0,
+                shell::with_alpha(crate::graphics_style::STYLE.description_color, page_alpha),
+                true,
+            );
+        }
+        batch.clip_since(
+            list_verts,
+            cols.list_x,
+            cols.top,
+            cols.list_x + cols.list_w,
+            cols.bottom,
+        );
+        crate::widgets::clip_targets(target_mark, cols.top, cols.bottom);
+        shell::scroller(batch, atlas, &cols, content_h, scroll, alpha);
+
+        // The strip under the plate: the hovered setting, else the one keyboard focus is on, else
+        // the page's own description.
+        let described = dock_entry.or_else(|| {
+            self.inspected.and_then(|wanted| {
+                entries
+                    .iter()
+                    .find_map(|(_, e)| (e.item == wanted).then_some(*e))
+            })
+        }).or(first_entry);
+        if let Some(entry) = described {
+            shell::dock(
+                batch,
+                atlas,
+                &cols,
+                &Self::entry_caption(&entry),
+                entry.desc,
+                entry.cost,
+                alpha,
+            );
+        }
+
+        // The foot: Done, in the accent.
+        for (rect, label, primary) in shell::foot(&cols, false, false, alpha) {
+            let hover = crate::ui::hovered(cursor, rect[0], rect[1], rect[2], rect[3]);
+            let focused = label == "Done" && self.focus == Some(HorizonFocus::Done);
+            shell::foot_button(batch, atlas, rect, label, (hover || focused, true, primary), alpha);
+            if label == "Done" {
+                crate::widgets::record(&Text::tr("gui.done", &[]).plain(), rect, true);
+                crate::widgets::target_as(rect, crate::widgets::Kind::Button);
+            }
         }
     }
 
