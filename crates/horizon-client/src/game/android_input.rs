@@ -921,7 +921,11 @@ impl Game<'_> {
             return;
         }
         self.pad.touch_ui.virtual_mouse = true;
-        if self.os_mouse_captured {
+        if crate::keyboard_mouse_input() && self.focused && self.title.is_none() {
+            if !self.os_mouse_captured {
+                self.os_mouse_captured = crate::platform::capture_mouse(true);
+            }
+        } else if self.os_mouse_captured {
             self.os_mouse_captured = false;
             let _ = crate::platform::capture_mouse(false);
         }

@@ -4,12 +4,12 @@
 use std::collections::HashMap;
 
 use horizon_client_input::java_controls::{
-    ControlEvent, android_keycode, pojav_code, pojav_code_android, zalith_event,
+    ControlEvent, android_keycode, glfw_key, pojav_code, pojav_code_android, zalith_event,
 };
 use serde_json::Value;
 
 use super::custom::CustomButton;
-use super::layout::{Control, ControlStyle, Mode, Placement, Settings};
+use super::layout::{Control, ControlStyle, JoystickMoveArea, Mode, Placement, Settings};
 
 const REF_W: f32 = 960.0;
 const REF_H: f32 = 480.0;
@@ -125,6 +125,9 @@ fn build_placement(
 fn base_java_settings(style_name: String, desc: String) -> Settings {
     let mut s = Settings::default_for_style(ControlStyle::GoyControl);
     s.control_style = ControlStyle::GoyControl;
+    // A preset ID of "default" makes `sanitize()` overwrite the display name
+    // with "Default"; imported layouts carry their own name as both.
+    s.preset_id = Settings::sanitize_profile_name(&style_name);
     s.preset_name = style_name;
     s.preset_description = desc;
     s.custom_buttons.clear();
@@ -159,6 +162,7 @@ fn enable_imported_joystick(s: &mut Settings, cx_norm: f32, cy_norm: f32, diamet
     s.mode = Mode::Crosshair;
     s.analog_movement = true;
     s.dynamic_joystick = false;
+    s.joystick_style.move_area = JoystickMoveArea::AbsoluteFixed;
     s.button_visibility[Control::Move as usize] = 0;
     for row in &mut s.layouts {
         row[Control::Move as usize] = p;
@@ -407,35 +411,32 @@ fn eval_pojav_fn(name: &str, args: &[f32], base_dp: f32) -> Option<f32> {
 
 fn detect_pojav_uses_android_keycodes(value: &Value) -> bool {
     let version = value["version"].as_i64().unwrap_or(1);
-    let mut android_only = 0usize;
+    let mut android_hits = 0usize;
+    let mut glfw_hits = 0usize;
     let mut glfw_high = 0usize;
     let mut inspect = |arr: Option<&Vec<Value>>| {
         let Some(items) = arr else {
             return;
         };
         for item in items {
-            if let Some(codes) = item["keycodes"].as_array() {
-                for code in codes.iter().filter_map(|c| c.as_i64()) {
-                    if code <= 0 {
-                        continue;
-                    }
-                    if (256..=348).contains(&code) {
-                        glfw_high += 1;
-                    } else if matches!(
-                        code,
-                        7..=31 | 33..=38 | 40..=43 | 62..=64 | 67 | 111..=160
-                    ) {
-                        android_only += 1;
-                    }
+            let codes = item["keycodes"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|c| c.as_i64()).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let single = item["keycode"].as_i64();
+            for code in codes.iter().copied().chain(single) {
+                if code <= 0 {
+                    continue;
                 }
-            }
-            if let Some(c) = item["keycode"].as_i64()
-                && c > 0
-            {
-                if (256..=348).contains(&c) {
+                if (256..=348).contains(&code) {
                     glfw_high += 1;
-                } else if matches!(c, 4 | 7..=31 | 33..=38 | 40..=43 | 62..=64 | 67 | 111..=160) {
-                    android_only += 1;
+                    continue;
+                }
+                if glfw_key(code as i32).is_some() {
+                    glfw_hits += 1;
+                }
+                if android_keycode(code as i32).is_some() {
+                    android_hits += 1;
                 }
             }
         }
@@ -446,10 +447,16 @@ fn detect_pojav_uses_android_keycodes(value: &Value) -> bool {
             inspect(drawer["buttonProperties"].as_array());
         }
     }
-    if version >= 9 && glfw_high == 0 {
+    // Printable codes map under both tables (GLFW letters are ASCII 65..=90 while
+    // Android letters are 29..=54), so the vocabulary that decodes under one
+    // table and not the other decides. Pojav v9+ exports and layouts using GLFW's
+    // extended codes (256..=348) settle the rest.
+    if glfw_high > 0 {
+        false
+    } else if version >= 9 {
         true
     } else {
-        android_only > 0 && glfw_high == 0
+        android_hits > glfw_hits
     }
 }
 
@@ -539,6 +546,7 @@ fn eval_pojav_rect(
         ("right", REF_W - w_px),
         ("bottom", REF_H - h_px),
         ("preferred_scale", pref_scale),
+        ("dp", dp),
     ];
 
     let (x_px, y_px) = if let Some((ox, oy)) = override_xy_px {
@@ -800,6 +808,11 @@ fn import_pojav(value: &Value, file_name: &str) -> Result<Settings, String> {
         let stroke_abgr = argb_to_abgr(joy["strokeColor"].as_i64().unwrap_or(0x80FFFFFF) as u32);
         let stroke_w = (joy["strokeWidth"].as_f64().unwrap_or(2.0) as f32).clamp(0.0, 8.0);
         s.dynamic_joystick = !absolute;
+        s.joystick_style.move_area = if absolute {
+            JoystickMoveArea::AbsoluteFixed
+        } else {
+            JoystickMoveArea::FollowFinger
+        };
         s.joystick_style.base_color = bg_abgr;
         s.joystick_style.base_stroke_color = stroke_abgr;
         s.joystick_style.base_stroke = stroke_w;

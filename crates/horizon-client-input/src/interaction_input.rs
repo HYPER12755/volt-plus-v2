@@ -3,6 +3,7 @@
 #[derive(Default)]
 pub struct InteractionInput {
     clicks: [u32; 3],
+    click_slot: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -52,12 +53,27 @@ impl InteractionInput {
         self.clicks != [0, 0, 0]
     }
 
+    /// The hotbar slot that was selected when the first queued click of this
+    /// tick was pressed, so a same-tick attribute/Breach swap can fire the
+    /// attack on that slot before switching to the final hotbar slot.
+    pub fn pending_slot(&self) -> Option<usize> {
+        self.click_slot.filter(|_| self.has_pending())
+    }
+
     pub fn press(&mut self, button: Button) {
+        self.clicks[button as usize] += 1;
+    }
+
+    pub fn press_in_slot(&mut self, button: Button, slot: usize) {
+        if !self.has_pending() {
+            self.click_slot = Some(slot);
+        }
         self.clicks[button as usize] += 1;
     }
 
     pub fn tick(&mut self, world: &mut impl InteractionWorld, attack_down: bool, use_down: bool) {
         let [attack, use_item, pick] = std::mem::take(&mut self.clicks);
+        self.click_slot = None;
         world.pick_hit_result();
         let mut instant = false;
         if world.using_item() {

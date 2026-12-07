@@ -190,6 +190,8 @@ pub struct Projectile {
     pub touching_water: bool,
     /// `Entity.noGravity` (`NoGravity` in its save): `getGravity` is 0.
     pub no_gravity: bool,
+    /// `Entity.remainingFireTicks`: ticks the projectile burns for.
+    pub fire_ticks: i32,
 }
 /// What a projectile struck this tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -280,6 +282,7 @@ impl Projectile {
             needs_sync: false,
             touching_water: false,
             no_gravity: false,
+            fire_ticks: 0,
             arrow: kind_is_arrow.then(|| {
                 // Entity.random: seeded unpredictably, the position stands in.
                 Box::new(crate::arrows::ArrowState::new(

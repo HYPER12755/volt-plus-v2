@@ -78,18 +78,39 @@ impl Compositor {
             .into());
         }
         let max = device.limits().max_texture_dimension_2d;
+        let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Fifo) {
+            wgpu::PresentMode::Fifo
+        } else {
+            caps.present_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::PresentMode::Fifo)
+        };
+        let alpha_mode = if caps
+            .alpha_modes
+            .contains(&wgpu::CompositeAlphaMode::Opaque)
+        {
+            wgpu::CompositeAlphaMode::Opaque
+        } else {
+            caps.alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::CompositeAlphaMode::Auto)
+        };
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
             format,
             width: size[0].clamp(1, max),
             height: size[1].clamp(1, max),
-            present_mode: wgpu::PresentMode::Fifo,
+            present_mode,
             desired_maximum_frame_latency: 2,
-            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            alpha_mode,
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::default(),
         };
-        surface.configure(device, &config);
+        if let Err(err) = Self::try_configure(device, &surface, &config) {
+            return Err(format!("compositor surface configure failed: {err}").into());
+        }
         Ok(Compositor {
             surface,
             device: device.clone(),
@@ -100,6 +121,24 @@ impl Compositor {
         })
     }
 
+    fn try_configure(
+        device: &wgpu::Device,
+        surface: &wgpu::Surface<'static>,
+        config: &wgpu::SurfaceConfiguration,
+    ) -> std::result::Result<(), wgpu::Error> {
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        surface.configure(device, config);
+        let err = pollster::block_on(oom.pop())
+            .or_else(|| pollster::block_on(internal.pop()))
+            .or_else(|| pollster::block_on(validation.pop()));
+        match err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
     /// Vsync on: presents wait for the display. Off: they don't (Mailbox, else Immediate).
     pub fn set_vsync(&mut self, vsync: bool) {
         let mode = [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate]
@@ -108,7 +147,11 @@ impl Compositor {
             .unwrap_or(wgpu::PresentMode::Fifo);
         if mode != self.config.present_mode {
             self.config.present_mode = mode;
-            self.surface.configure(&self.device, &self.config);
+            if let Err(err) = Self::try_configure(&self.device, &self.surface, &self.config) {
+                log::warn!("Horizon compositor: set_vsync configure failed ({err}); falling back to Fifo");
+                self.config.present_mode = wgpu::PresentMode::Fifo;
+                let _ = Self::try_configure(&self.device, &self.surface, &self.config);
+            }
         }
     }
 
@@ -118,7 +161,10 @@ impl Compositor {
         if !self.suspended {
             self.config.width = width;
             self.config.height = height;
-            self.surface.configure(&self.device, &self.config);
+            if let Err(err) = Self::try_configure(&self.device, &self.surface, &self.config) {
+                log::warn!("Horizon compositor: resize configure failed ({err})");
+                self.suspended = true;
+            }
         }
     }
 
@@ -134,7 +180,9 @@ impl Compositor {
             wgpu::CurrentSurfaceTexture::Success(f)
             | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.config);
+                if let Err(err) = Self::try_configure(&self.device, &self.surface, &self.config) {
+                    log::warn!("Horizon compositor: surface reconfigure failed ({err})");
+                }
                 return false;
             }
             _ => return false,

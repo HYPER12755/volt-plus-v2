@@ -37,6 +37,9 @@ struct PreparedAccount {
     key: String,
     file: PathBuf,
     appearance: crate::skins::cloud::Cache,
+    /// Why the cloud appearance could not be fetched, when it could not. The
+    /// session is still good; the account's last good appearance is used.
+    appearance_error: Option<String>,
 }
 pub(super) struct Launcher {
     home: PathBuf,
@@ -110,6 +113,13 @@ pub(super) struct Launcher {
     list_view: Option<[f32; 3]>,
     pending_focus: Option<pages::Action>,
     drag: Option<gesture::Drag>,
+    /// The finger that owns the current launcher touch (scroll drag, slider,
+    /// tap). Other fingers are ignored by the single-pointer launcher paths:
+    /// feeding every finger into one `Drag`/slider/cursor made the scroll
+    /// offset, cursor and slider jump between fingers and the screen flicker
+    /// whenever two or more fingers were down. (The wardrobe preview handles
+    /// its own multi-touch pinch separately, before this gate.)
+    touch_finger: Option<u64>,
     chooser: Option<chooser::Chooser>,
     exit_confirmation: bool,
     login: login::Login,
@@ -135,6 +145,7 @@ pub(super) struct Launcher {
     pub(super) cached_touch_settings: Option<(PathBuf, horizon_client::touch::Settings)>,
     pub(super) cached_diagnostics: Option<(Instant, String, String)>,
     pub(super) last_theme_sample: Instant,
+    pub(super) wallpaper_last_pull: Instant,
     pub(super) pending_config_save: bool,
     pub(super) pending_game_settings_save: bool,
     pub(super) pending_touch_settings_save: bool,
@@ -219,6 +230,22 @@ impl Launcher {
         let ready = horizon_client::official_install::ready(&self.home);
         self.installed_cache = Some((Instant::now(), ready));
         ready
+    }
+
+    /// Whether a new wallpaper video frame should be pulled this redraw.
+    /// Pulling a frame copies a full-screen RGBA image through JNI and
+    /// re-uploads it as a texture, which saturates the memory bandwidth of
+    /// low-RAM phones (2–4 GiB, e.g. Infinix Hot 8) and makes the launcher
+    /// look stuck; there the video updates at 10 fps instead of 60, reusing
+    /// the last uploaded frame in between.
+    pub(super) fn wallpaper_pull_due(&mut self) -> bool {
+        if horizon_client::android_runtime::is_low_ram_android()
+            && self.wallpaper_last_pull.elapsed() < Duration::from_millis(100)
+        {
+            return false;
+        }
+        self.wallpaper_last_pull = Instant::now();
+        true
     }
 
     fn start_wallpaper(&mut self) {
@@ -818,8 +845,13 @@ impl Launcher {
                 let res = (|| {
                     let (account, secrets) = login::Login::session(&id)?
                         .ok_or("The selected account changed. Choose Play again.")?;
-                    let appearance = crate::skins::cloud::fetch(&account, &secrets, &wardrobe_home)
-                        .unwrap_or_default();
+                    // A failed fetch must not hand back the default cache: it
+                    // would replace a usable one the wardrobe already had.
+                    let (appearance, appearance_error) =
+                        match crate::skins::cloud::fetch(&account, &secrets, &wardrobe_home) {
+                            Ok(cache) => (cache, None),
+                            Err(error) => (crate::skins::cloud::unavailable(), Some(error)),
+                        };
                     let file = crate::account::write_session_file(
                         &game_home.join("sessions"),
                         &account,
@@ -829,6 +861,7 @@ impl Launcher {
                         key: account.key(),
                         file,
                         appearance,
+                        appearance_error,
                     })
                 })();
                 if let Err(unsent) = tx.send(res)
@@ -1013,6 +1046,7 @@ impl Launcher {
             cached_touch_settings: None,
             cached_diagnostics: None,
             last_theme_sample: Instant::now() - Duration::from_secs(1),
+            wallpaper_last_pull: Instant::now() - Duration::from_secs(1),
             pending_config_save: false,
             pending_game_settings_save: false,
             pending_touch_settings_save: false,
@@ -1569,9 +1603,11 @@ impl Launcher {
                         let result = (|| {
                             let (account, secrets) = login::Login::session(&id)?
                                 .ok_or("The selected account changed. Choose Play again.")?;
-                            let appearance =
-                                crate::skins::cloud::fetch(&account, &secrets, &wardrobe_home)
-                                    .unwrap_or_default();
+                            let (appearance, appearance_error) =
+                                match crate::skins::cloud::fetch(&account, &secrets, &wardrobe_home) {
+                                    Ok(cache) => (cache, None),
+                                    Err(error) => (crate::skins::cloud::unavailable(), Some(error)),
+                                };
                             let file = crate::account::write_session_file(
                                 &game_home.join("sessions"),
                                 &account,
@@ -1581,6 +1617,7 @@ impl Launcher {
                                 key: account.key(),
                                 file,
                                 appearance,
+                                appearance_error,
                             })
                         })();
                         if let Err(unsent) = sender.send(result)
@@ -1638,9 +1675,11 @@ impl Launcher {
                     let result = (|| {
                         let (account, secrets) = login::Login::session(&id)?
                             .ok_or("The selected account changed. Choose Play again.")?;
-                        let appearance =
-                            crate::skins::cloud::fetch(&account, &secrets, &wardrobe_home)
-                                .unwrap_or_default();
+                        let (appearance, appearance_error) =
+                            match crate::skins::cloud::fetch(&account, &secrets, &wardrobe_home) {
+                                Ok(cache) => (cache, None),
+                                Err(error) => (crate::skins::cloud::unavailable(), Some(error)),
+                            };
                         let file = crate::account::write_session_file(
                             &game_home.join("sessions"),
                             &account,
@@ -1650,6 +1689,7 @@ impl Launcher {
                             key: account.key(),
                             file,
                             appearance,
+                            appearance_error,
                         })
                     })();
                     if let Err(unsent) = sender.send(result)
@@ -2245,7 +2285,9 @@ impl Launcher {
                 self.catalog.refresh(&self.home);
                 self.catalog.refresh_worlds(&self.home);
                 self.catalog.refresh_screenshots(&self.home);
-                if notice.kind.is_some() || self.catalog.page != Page::Inventory {
+                if notice.kind.is_some()
+                    || (self.catalog.page != Page::Inventory && self.catalog.page != Page::Skins)
+                {
                     self.catalog.show_installed(notice.kind);
                 }
             }
@@ -2277,26 +2319,34 @@ impl Launcher {
                             "The selected account changed. Choose Play again.".into();
                     } else {
                         let root = self.home.join("wardrobe");
-                        let cloud = prepared.appearance.skin.as_deref().map(|p| {
-                            (
-                                p,
-                                prepared.appearance.slim,
-                                prepared.appearance.cape.as_deref(),
-                            )
-                        });
+                        // A failed fetch left no appearance to hand the game, so
+                        // the account's last good cloud cache stands in; a
+                        // failed prewarm must not take it away.
+                        let cache = prepared.appearance;
+                        // The pre-warm's cache also spares the gallery a second
+                        // fetch; the wardrobe keeps its own if it already has a
+                        // better one or a fetch of its own in flight.
+                        let _ = self.wardrobe.accept_prefetched(&prepared.key, cache.clone());
+                        // The wardrobe's own successful cache wins over the
+                        // pre-warm's: it is the same account's, fetched at
+                        // least as recently.
+                        let cloud = self.wardrobe.game_cloud(&prepared.key, Some(&cache));
                         let appearance =
                             crate::skins::library::Library::load(&root).and_then(|library| {
                                 library.prepare_game(
-                                    &root,
-                                    &prepared.key,
-                                    &self.catalog.config.game_home(&self.home),
-                                    cloud,
-                                )
-                            });
+                                     &root,
+                                     &prepared.key,
+                                     &self.catalog.config.game_home(&self.home),
+                                     cloud.as_ref(),
+                                 )
+                             });
                         match appearance {
                             Ok(()) => {
                                 self.prepared_session = Some(prepared.file);
                                 self.session_ready = true;
+                                if let Some(error) = prepared.appearance_error {
+                                    log::warn!("Cloud appearance unavailable: {error}");
+                                }
                                 if launch_pending {
                                     self.catalog.status.clear();
                                     if let Err(e) = self.action(events) {

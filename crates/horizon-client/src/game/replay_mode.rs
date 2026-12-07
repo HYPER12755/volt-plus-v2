@@ -414,8 +414,18 @@ impl Game<'_> {
                     (cam_pos.z.floor() as i32) >> 4,
                 );
             }
-            if (self.streaming.busy() || !self.pending_uploads.is_empty())
-                && self.replay_render_wait_frames < 45
+            // Queue/upload newly sought dirty sections before capturing, so
+            // exported frames don't show unmeshed holes after a seek.
+            self.update_world();
+            let wait_budget = if self.replay_render_wait_frames == 0 {
+                90
+            } else {
+                45
+            };
+            if (self.streaming.busy()
+                || !self.pending_uploads.is_empty()
+                || self.streaming.has_unmeshed_in_view(&self.world))
+                && self.replay_render_wait_frames < wait_budget
             {
                 self.replay_render_wait_frames += 1;
                 return Ok(());
@@ -956,12 +966,18 @@ impl Game<'_> {
                         .remote
                         .as_ref()
                         .and_then(|r| r.builtin.get("minecraft:entity_type")?.id("minecraft:player"));
-                    let _ = replay::global_recorder().start(
+                    let started = replay::global_recorder().start(
                         &Self::game_dir(),
                         singleplayer,
                         &label,
                         player_type_id,
                     );
+                    if started.is_ok() {
+                        // Mid-session start: Login/chunks/entities already
+                        // happened, so synthesize them at timestamp 0.
+                        self.replay_snapshot_live_world();
+                        self.sync_replay_local_player();
+                    }
                 }
             }
             ReplayAction::LiveTogglePauseRecording => {

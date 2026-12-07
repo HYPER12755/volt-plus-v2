@@ -782,19 +782,15 @@ impl TouchUi {
         captured: bool,
     ) -> bool {
         self.pointer_off = !controls.settings.virtual_mouse_enabled;
-        // The player's switch is final: nothing below may show the pointer again.
-        if !controls.settings.virtual_mouse_enabled {
-            self.goy_in_game_mouse = false;
-            return false;
-        }
         if controls.editor.is_some() {
             return false;
         }
         // When a physical mouse is active (!touch_active): keep Horizon's unified
-        // smooth virtual pointer visible in menus so there is a single lag-free cursor,
-        // while keeping it hidden during un-toggled gameplay crosshair look.
+        // smooth virtual pointer visible in menus regardless of the touch virtual-mouse
+        // toggle (since Android's OS pointer icon is hidden), while keeping it hidden
+        // during un-toggled gameplay crosshair look.
         if !touch_active {
-            if !in_menu && !self.goy_in_game_mouse {
+            if !in_menu && !(controls.settings.virtual_mouse_enabled && self.goy_in_game_mouse) {
                 return false;
             }
             if self.floating_menu
@@ -808,6 +804,11 @@ impl TouchUi {
                 return false;
             }
             return true;
+        }
+        // The player's switch is final for touch controls: nothing below may show the pointer again.
+        if !controls.settings.virtual_mouse_enabled {
+            self.goy_in_game_mouse = false;
+            return false;
         }
         if self.floating_menu
             || self.preset_dialog.is_some()

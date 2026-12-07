@@ -2493,6 +2493,8 @@ struct Game<'a> {
     attack_clicks: u32,
     /// Use clicks since the last tick; `handleKeybinds` consumes them after the attack clicks.
     use_clicks: u32,
+    /// Hotbar slot active when the first pending click of this tick was pressed.
+    click_slot: Option<usize>,
     hand_strength: horizon_client::attack_strength::AttackStrength,
     settings: Settings,
     tutorial: tutorial::Tutorial,
@@ -3137,6 +3139,11 @@ impl Game<'_> {
     pub(super) fn touch_projectile_crosshair(&self) -> bool {
         touch_hand_items(self.held(), self.offhand.as_ref())
             .any(|s| horizon_client::touch::projectile_crosshair(&s.item))
+    }
+    #[cfg(target_os = "android")]
+    pub(super) fn touch_immediate_hold_use(&self) -> bool {
+        touch_hand_items(self.held(), self.offhand.as_ref())
+            .any(|s| horizon_client::touch::item_charges_immediately(&s.item))
     }
     #[cfg(target_os = "android")]
     pub(super) fn touch_item_held_use(&self) -> bool {
@@ -7781,8 +7788,14 @@ impl Game<'_> {
             self.stop_mining();
             #[cfg(target_os = "android")]
             {
-                self.os_mouse_captured = false;
-                let _ = crate::platform::capture_mouse(false);
+                if crate::keyboard_mouse_input() && self.focused && self.title.is_none() {
+                    if !self.os_mouse_captured {
+                        self.os_mouse_captured = crate::platform::capture_mouse(true);
+                    }
+                } else {
+                    self.os_mouse_captured = false;
+                    let _ = crate::platform::capture_mouse(false);
+                }
                 crate::platform::hide_os_pointer();
             }
         }
@@ -7868,7 +7881,10 @@ impl Game<'_> {
                 let _ = window.set_cursor_grab(CursorGrabMode::None);
             }
             self.captured = false;
-            self.os_mouse_captured = false;
+            #[cfg(not(target_os = "android"))]
+            {
+                self.os_mouse_captured = false;
+            }
         }
         // MouseHandler.grabMouse and releaseMouse: the mouse position is
         // the window's centre whenever the pointer's grab state changes, so
@@ -7881,6 +7897,11 @@ impl Game<'_> {
             scale,
         ) {
             self.cursor = pos;
+            #[cfg(target_os = "android")]
+            {
+                self.pad.touch_ui.cursor_initialized = true;
+                self.pad.touch_ui.cancel_relative();
+            }
         }
         if !self.options.offscreen {
             #[cfg(target_os = "android")]
@@ -8087,6 +8108,7 @@ impl Game<'_> {
         {
             self.flush_skin_slots();
             self.update_remote_skins();
+            self.update_local_player_skin();
             return HudBatch::new(size);
         }
         #[cfg(target_os = "android")]
@@ -8184,6 +8206,7 @@ impl Game<'_> {
             if self.title.is_none() {
                 self.flush_skin_slots();
                 self.update_remote_skins();
+                self.update_local_player_skin();
             }
             self.draw_options(&mut batch);
             self.fire_screen_render_post(&mut batch);
@@ -8275,6 +8298,10 @@ impl Game<'_> {
         // Hud.extractRenderState: F1 (keyToggleGui) hides camera overlays, the
         // crosshair, hotbar, effects, bars, sidebar, action bar, titles and chat;
         // the sleep overlay, debug screen and open screens still draw.
+        if self.volt_effective_hide_gui() && self.remote.is_none() {
+            self.flush_skin_slots();
+            self.update_local_player_skin();
+        }
         let spectator = self.spectator();
         let (wi, hi) = (w as i32, h as i32);
         let show_hud = !self.volt_effective_hide_gui();
@@ -9135,7 +9162,7 @@ impl Game<'_> {
         self.draw_hovered_slot_highlight(batch, false, ox, oy);
         self.draw_inventory_slots(batch, ox, oy);
         self.draw_hovered_slot_highlight(batch, true, ox, oy);
-        self.draw_sort_buttons(batch, ox, oy);
+        let dump_tip = self.draw_sort_buttons(batch, ox, oy);
         self.draw_recipe_book(batch);
         let effect_tip = if self.container.is_none() && self.craft_size == 2 && !self.mount_active()
         {
@@ -9147,6 +9174,9 @@ impl Game<'_> {
         self.draw_slot_tooltip(batch);
         self.draw_native_screen_tooltip(batch);
         if let Some(lines) = effect_tip {
+            self.draw_tooltip_lines(batch, &lines, self.cursor.0, self.cursor.1);
+        } else if let Some(label) = dump_tip {
+            let lines = [(label, u32::MAX)];
             self.draw_tooltip_lines(batch, &lines, self.cursor.0, self.cursor.1);
         }
     }
@@ -9974,6 +10004,7 @@ impl Game<'_> {
             return;
         }
         if !right && self.sort_press() {
+            self.inv_clicks.skip_release();
             return;
         }
         if self.native_screen_press(right) {
@@ -15590,11 +15621,13 @@ impl Game<'_> {
             // and strictly underneath our touch controls and floating menu overlays.
             #[cfg(target_os = "android")]
             if self.pad.touch_ui.virtual_mouse
+                || (self.pad.touch.editor.is_none()
+                    && crate::keyboard_mouse_input()
+                    && !self.captured
+                    && (self.pad_in_menu() || self.volt_jei_visible()))
                 || (self.pad.touch.settings.virtual_mouse_enabled
-                    && ((self.volt_jei_visible() && !self.captured)
-                        || (self.pad_in_menu()
-                            && !self.captured
-                            && crate::keyboard_mouse_input())))
+                    && self.volt_jei_visible()
+                    && !self.captured)
             {
                 horizon_client::touch_ui::draw_pointer_styled(
                     &mut hud,
@@ -15700,6 +15733,17 @@ impl Game<'_> {
                     );
                     ui.finish();
                 }
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            // Replay HUD / recording badge on desktop too. This is after
+            // `controls_at`, so it never leaks into MP4 readback frames.
+            if self.replay.is_some() && (self.screen == Screen::Playing || exporting_replay) {
+                self.pad.touch_ui.draw_replay_hud(&mut hud, &self.gui.atlas);
+            } else if self.replay.is_none() && self.screen == Screen::Playing && !self.ui.hide_gui
+            {
+                horizon_client::touch_ui::draw_recording_badge(&mut hud, &self.gui.atlas);
             }
         }
         self.flush_ime(&mut hud);
@@ -16486,6 +16530,9 @@ impl Game<'_> {
             MouseButton::Left => {
                 // KeyMapping.click: Minecraft.tick starts the attack.
                 if pressed {
+                    if self.attack_clicks == 0 && self.use_clicks == 0 {
+                        self.click_slot = Some(self.selected);
+                    }
                     self.attack_clicks += 1;
                 }
                 self.toggles
@@ -16500,6 +16547,9 @@ impl Game<'_> {
                 // item is in use. Minecraft.tick runs them after the attack
                 // clicks, so a place and a break in one tick replace the block.
                 if pressed && self.using.is_none() {
+                    if self.attack_clicks == 0 && self.use_clicks == 0 {
+                        self.click_slot = Some(self.selected);
+                    }
                     self.use_clicks += 1;
                 }
             }
@@ -16960,25 +17010,24 @@ impl ApplicationHandler for Game<'_> {
                 crate::touch_input(false);
                 self.android_sync_pointer();
                 if self.pad.touch_ui.virtual_mouse {
-                    if self.os_mouse_captured {
-                        self.os_mouse_captured = false;
-                        let _ = crate::platform::capture_mouse(false);
-                        if let Some(b) = self.gui_scale() {
-                            let sens = f64::from(
-                                self.pad
-                                    .touch
-                                    .settings
-                                    .virtual_mouse_sensitivity
-                                    .clamp(0.25, 4.0),
-                            );
-                            let nx = (f64::from(self.cursor.0) + x * sens / f64::from(b.scale))
-                                .clamp(0.0, f64::from((b.width - 1.0).max(0.0))) as f32;
-                            let ny = (f64::from(self.cursor.1) + y * sens / f64::from(b.scale))
-                                .clamp(0.0, f64::from((b.height - 1.0).max(0.0))) as f32;
-                            self.cursor = (nx, ny);
-                            self.pad.touch_ui.cursor_initialized = true;
-                            self.pad.touch_ui.cancel_relative();
-                        }
+                    if !self.os_mouse_captured && self.focused && self.title.is_none() {
+                        self.os_mouse_captured = crate::platform::capture_mouse(true);
+                    }
+                    if let Some(b) = self.gui_scale() {
+                        let sens = f64::from(
+                            self.pad
+                                .touch
+                                .settings
+                                .virtual_mouse_sensitivity
+                                .clamp(0.25, 4.0),
+                        );
+                        let nx = (f64::from(self.cursor.0) + x * sens / f64::from(b.scale))
+                            .clamp(0.0, f64::from((b.width - 1.0).max(0.0))) as f32;
+                        let ny = (f64::from(self.cursor.1) + y * sens / f64::from(b.scale))
+                            .clamp(0.0, f64::from((b.height - 1.0).max(0.0))) as f32;
+                        self.cursor = (nx, ny);
+                        self.pad.touch_ui.cursor_initialized = true;
+                        self.pad.touch_ui.cancel_relative();
                     }
                     self.last_input = Instant::now();
                     return;
@@ -17012,9 +17061,12 @@ impl ApplicationHandler for Game<'_> {
                     return;
                 }
                 crate::touch_input(false);
-                // When OS mouse is not captured, WindowEvent::CursorMoved already drives
-                // the unified cursor directly at the OS pointer's position. Only integrate
-                // relative deltas here if pointer capture is still transitioning off.
+                // Keep OS pointer captured in-game so opening menus starts at the screen
+                // centre (`self.cursor`) and physical mouse movement drives it smoothly via
+                // relative deltas without an unwarped OS pointer snapping to its old corner.
+                if !self.os_mouse_captured && self.title.is_none() {
+                    self.os_mouse_captured = crate::platform::capture_mouse(true);
+                }
                 if self.os_mouse_captured
                     && let Some(b) = self.gui_scale()
                 {
@@ -17032,6 +17084,38 @@ impl ApplicationHandler for Game<'_> {
                     self.cursor = (nx, ny);
                     self.pad.touch_ui.cursor_initialized = true;
                     self.pad.touch_ui.cancel_relative();
+                    if self.dialog_open() {
+                        self.dialog_drag();
+                    }
+                    if self.screen == Screen::BlockEditor {
+                        self.block_editor_drag();
+                    }
+                    if self.screen == Screen::Advancements {
+                        self.advancements_drag();
+                    }
+                    if self.screen == Screen::Stats {
+                        self.stats_drag();
+                    }
+                    if self.screen == Screen::DebugOptions {
+                        self.debug_options_drag();
+                    }
+                    if self.screen == Screen::WorldOptions {
+                        self.world_options_drag();
+                    }
+                    if self.screen == Screen::Creative {
+                        let (_, oy) = Self::creative_origin(&b);
+                        self.creative_screen.drag_scrollbar(self.cursor.1 - oy);
+                    }
+                    if self.screen == Screen::Inventory {
+                        self.station_drag();
+                        self.recipe_book_drag();
+                    }
+                    if matches!(self.screen, Screen::Inventory | Screen::Creative) {
+                        self.inventory_drag_move();
+                    }
+                    if self.dragging && self.screen == Screen::Options {
+                        let _ = self.options_drag();
+                    }
                 }
                 self.android_sync_pointer();
                 self.last_input = Instant::now();
@@ -17137,13 +17221,14 @@ impl Game<'_> {
             );
             crate::touch_input(false);
             self.android_sync_pointer();
-            if self.pad.touch_ui.virtual_mouse {
-                if self.os_mouse_captured {
-                    self.os_mouse_captured = false;
-                    let _ = crate::platform::capture_mouse(false);
-                }
-            } else if self.captured && !self.os_mouse_captured {
+            if (self.captured || self.title.is_none())
+                && self.focused
+                && !self.os_mouse_captured
+            {
                 self.os_mouse_captured = crate::platform::capture_mouse(true);
+            } else if self.title.is_some() && !self.captured && self.os_mouse_captured {
+                self.os_mouse_captured = false;
+                let _ = crate::platform::capture_mouse(false);
             }
         }
         #[cfg(target_os = "android")]
@@ -17619,6 +17704,7 @@ impl Game<'_> {
                 if touch.phase == TouchPhase::Started {
                     self.pad.touch.projectile_crosshair = self.touch_projectile_crosshair();
                     self.pad.touch.hold_uses_item = self.touch_item_held_use();
+                    self.pad.touch.immediate_hold_use = self.touch_immediate_hold_use();
                 }
                 let raw_delta = if self.replay.is_some() {
                     self.pad.touch_ui.replay_look_update(
@@ -17639,6 +17725,7 @@ impl Game<'_> {
                     self.android_custom_events();
                     self.pad.touch.projectile_crosshair = self.touch_projectile_crosshair();
                     self.pad.touch.hold_uses_item = self.touch_item_held_use();
+                    self.pad.touch.immediate_hold_use = self.touch_immediate_hold_use();
                 }
                 if self.pad.touch_ui.virtual_mouse
                     && (raw_delta[0] != 0.0 || raw_delta[1] != 0.0)
@@ -18137,7 +18224,7 @@ impl Game<'_> {
                     self.focused = focused;
                     self.focus_lost = (!focused).then(Instant::now);
                     #[cfg(target_os = "android")]
-                    if focused && self.captured && crate::keyboard_mouse_input() {
+                    if focused && (self.captured || self.title.is_none()) && crate::keyboard_mouse_input() {
                         self.os_mouse_captured = crate::platform::capture_mouse(true);
                         self.mouse.set_ignore_first_move();
                     } else if !focused {
@@ -18202,6 +18289,12 @@ impl Game<'_> {
                                 crate::touch_input(false);
                             }
                             self.android_sync_pointer();
+                            // While OS pointer capture is active in-game, `DeviceEvent::MouseMotion`
+                            // integrates relative deltas from the centered cursor; ignore unwarped
+                            // absolute OS coordinates so the cursor never snaps to its old corner.
+                            if self.os_mouse_captured && self.title.is_none() {
+                                return Ok(());
+                            }
                         }
                     }
                     if let Some(r) = &self.renderer {
@@ -19749,6 +19842,7 @@ impl<'a> Game<'a> {
             clicks: Default::default(),
             attack_clicks: 0,
             use_clicks: 0,
+            click_slot: None,
             hand_strength: Default::default(),
             settings,
             tutorial,

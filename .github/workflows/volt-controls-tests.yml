@@ -1,7 +1,7 @@
 name: Volt control input tests
 on:
   push:
-    branches: [arena/e973ac10-volt-plus]
+    branches: [arena/1c7e0647-volt-plus]
   workflow_dispatch:
 permissions:
   contents: read

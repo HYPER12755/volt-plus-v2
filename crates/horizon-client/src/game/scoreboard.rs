@@ -764,13 +764,18 @@ impl Game<'_> {
             Some(remote) => remote,
             None => {
                 // The integrated server: the local player, online mode, no ping.
+                self.update_local_player_skin();
                 let uuid = self.level.player_uuid.map_or(0, |u| {
                     u.iter()
                         .fold(0u128, |a, &w| (a << 32) | u128::from(w as u32))
                 });
-                let mut me = TabPlayer::new(uuid, PLAYER_NAME);
+                let mut me = TabPlayer::new(uuid, &self.own_profile_name());
                 me.game_mode = self.mode_id();
-                me.skin = "entity/player/wide/steve".into();
+                me.skin = self
+                    .player_model
+                    .as_ref()
+                    .and_then(|m| m.skin.clone())
+                    .unwrap_or_else(|| "entity/player/wide/steve".into());
                 let guests = self.lan.as_ref().map_or(&[][..], |h| &h.hub.guests);
                 let players = local_tab_players(me, guests);
                 let upside_down = players

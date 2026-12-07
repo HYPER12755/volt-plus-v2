@@ -468,6 +468,9 @@ struct Info {
     overlay: bool,
     /// `LeavesBlock`: with opaque leaves the faces between two leaf blocks are skipped.
     leaves: bool,
+    /// Connected-glass group (same glass block name): faces between two
+    /// blocks of the same glass group are culled so panes/blocks connect.
+    glass_group: u16,
     blocks_flow: bool,
     ice: bool,
     sturdy: u8,
@@ -539,6 +542,8 @@ impl MeshTables {
             animated_layers[animation.layer as usize] = true;
         }
         let mut covers = std::collections::HashMap::new();
+        let mut glass_groups: std::collections::HashMap<String, u16> =
+            std::collections::HashMap::new();
         let mut info = Vec::with_capacity(facts.states.len());
         for (id, s) in facts.states.iter().enumerate() {
             let state = assets
@@ -645,6 +650,12 @@ impl MeshTables {
                 legacy_solid: s.legacy_solid,
                 overlay: s.has_class("HalfTransparentBlock") || s.has_class("LeavesBlock"),
                 leaves: s.has_class("LeavesBlock"),
+                glass_group: if name.contains("glass") {
+                    let next = glass_groups.len() as u16 + 1;
+                    *glass_groups.entry(s.name.to_string()).or_insert(next)
+                } else {
+                    0
+                },
                 blocks_flow: assets.blocks_fluid_flow.contains(&*s.name),
                 ice: s.has_class("IceBlock"),
                 sturdy: s.sturdy_full,
@@ -1189,6 +1200,12 @@ impl Mesher<'_> {
                         let [dx, dy, dz] = d.normal();
                         let neighbor = pad.blocks[pi(x + dx, y + dy, z + dz)];
                         let other = &info[neighbor as usize];
+                        if state.glass_group != 0 && state.glass_group == other.glass_group {
+                            // Connected glass: no internal faces between
+                            // neighbouring blocks of the same glass type.
+                            visible[d as usize] = false;
+                            continue;
+                        }
                         if state.leaves && other.leaves {
                             if !self.cutout_leaves {
                                 visible[d as usize] = false;

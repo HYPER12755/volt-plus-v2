@@ -216,6 +216,10 @@ impl Game<'_> {
                             kind: Kind::Button,
                         }),
                 );
+                targets.extend(self.dump_buttons().into_iter().map(|((x, y), _, _)| Target {
+                    rect: [ox + x, oy + y, 9.0, 9.0],
+                    kind: Kind::Button,
+                }));
                 targets.extend(self.recipe_book_targets());
             }
             Screen::Creative => {
