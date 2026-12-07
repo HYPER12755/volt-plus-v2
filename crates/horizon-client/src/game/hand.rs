@@ -181,6 +181,7 @@ impl Game<'_> {
         self.clicks.destroying = destroying;
         self.attack_clicks = 0;
         self.use_clicks = 0;
+        self.click_slot = None;
         self.request_remote_mining_stop();
         self.mining = None;
     }
@@ -209,12 +210,37 @@ impl Game<'_> {
         self.attack_ticks = 0;
         self.hand_strength.reset();
     }
+    pub(super) fn sync_local_held_equipment(&mut self) {
+        let main = self
+            .inventory
+            .get(self.selected)
+            .cloned()
+            .flatten();
+        let next = main.as_ref().map(|s| s.item.clone());
+        if self.attack_item != next {
+            self.attack_ticks = 0;
+            self.hand_strength.reset();
+            self.attack_item = next;
+            self.apply_equipment();
+        }
+    }
     /// The attack and use part of `Minecraft.tick` for the local player:
     /// attack clicks since the last tick and the held attack button.
     pub(super) fn tick_local_hand(&mut self) -> Result<()> {
         let attack_clicks = std::mem::take(&mut self.attack_clicks);
         let use_clicks = std::mem::take(&mut self.use_clicks);
+        let click_slot = self.click_slot.take();
         if self.screen == Screen::Playing && self.title.is_none() && self.sleeping.is_none() {
+            let final_slot = self.selected;
+            let swapped_after_click = (attack_clicks > 0 || use_clicks > 0)
+                && click_slot.is_some_and(|s| s < 9 && s != final_slot);
+            if let Some(slot) = click_slot.filter(|_| swapped_after_click) {
+                self.selected = slot;
+            }
+            // Refresh mainhand equipment and attack cooldown if the player
+            // switched hotbar slots before clicking (e.g. sword -> mace smash
+            // -> sword), matching multiplayer's SetCarriedItem before Attack.
+            self.sync_local_held_equipment();
             let mut clicks = std::mem::take(&mut self.clicks);
             // keyAttack.isDown(); playing implies the grabbed mouse here
             // (scripts under --control hold buttons without grabbing it).
@@ -233,6 +259,10 @@ impl Game<'_> {
             let error = world.error.take();
             self.clicks = clicks;
             if let Some(e) = error {
+                if swapped_after_click {
+                    self.selected = final_slot;
+                    self.sync_local_held_equipment();
+                }
                 self.tick_hit = None;
                 return Err(e);
             }
@@ -248,6 +278,10 @@ impl Game<'_> {
                 if used.is_err() {
                     break;
                 }
+            }
+            if swapped_after_click {
+                self.selected = final_slot;
+                self.sync_local_held_equipment();
             }
             self.tick_hit = None;
             used?;

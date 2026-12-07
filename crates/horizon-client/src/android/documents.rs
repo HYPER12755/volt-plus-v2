@@ -21,7 +21,7 @@ use std::{
 #[derive(Clone)]
 struct Request {
     kind: Kind,
-    appearance: Option<crate::skins::library::Kind>,
+    appearance: Option<(crate::skins::library::Kind, String)>,
     target_dir: Option<PathBuf>,
     control_import: bool,
     auto_replace_batch: bool,
@@ -178,6 +178,7 @@ pub fn picker_failed(error: &str) {
 pub fn begin_appearance(
     home: PathBuf,
     kind: crate::skins::library::Kind,
+    account_key: String,
 ) -> std::result::Result<(), String> {
     if busy() {
         return Err("Finish or cancel the current import first".into());
@@ -194,7 +195,7 @@ pub fn begin_appearance(
         s.progress = Some(0.08);
         s.request = Some(Request {
             kind: Kind::Packs,
-            appearance: Some(kind),
+            appearance: Some((kind, account_key)),
             target_dir: None,
             control_import: false,
             auto_replace_batch: false,
@@ -753,7 +754,9 @@ pub extern "system" fn document_result(
         .spawn(move || {
             let result = (|| -> Result<()> {
                 let mut env = vm.attach_current_thread()?;
-                let fallback = if pending.kind == Kind::Mods {
+                let fallback = if pending.appearance.is_some() {
+                    "skin.png"
+                } else if pending.kind == Kind::Mods {
                     "import.hmod"
                 } else {
                     "import.zip"
@@ -1080,23 +1083,37 @@ fn stage(request: Request, mut input: std::fs::File, name: String) -> Result<()>
         }
         return res;
     }
-    if let Some(kind) = request.appearance {
+    if let Some((kind, account_key)) = request.appearance {
         use std::io::Read;
-        if !name.to_ascii_lowercase().ends_with(".png") {
-            return Err("Choose a PNG skin or cape".into());
-        }
         let mut bytes = Vec::new();
         input
             .take(crate::skins::MAX_IMPORT_BYTES as u64 + 1)
             .read_to_end(&mut bytes)?;
+        if bytes.len() > crate::skins::MAX_IMPORT_BYTES {
+            return Err("The PNG must be at most 1 MiB.".into());
+        }
+        if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+            return Err("Choose a PNG skin or cape".into());
+        }
         if CANCEL.load(Ordering::Relaxed) {
             return Err("Import cancelled".into());
         }
+        let clean_title = std::path::Path::new(&name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(match kind {
+                crate::skins::library::Kind::Skin => "Skin",
+                crate::skins::library::Kind::Cape => "Cape",
+            });
         let mut library = crate::skins::library::Library::load(&request.home)?;
-        library.import(&request.home, &name, kind, &bytes)?;
+        let id = library.import(&request.home, clean_title, kind, &bytes)?;
+        if !account_key.is_empty() {
+            let _ = library.select(&request.home, &account_key, &id, kind);
+        }
         notice(
-            "PNG added to the local gallery. Select it to apply locally.",
-            false,
+            "PNG imported and equipped locally.",
+            true,
         );
         return Ok(());
     }

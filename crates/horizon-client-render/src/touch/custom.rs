@@ -299,11 +299,18 @@ impl TouchControls {
         started: bool,
         ended: bool,
     ) -> bool {
-        let has_swipeable = !started
-            && !ended
-            && self
-                .custom_at(point)
-                .is_some_and(|i| self.custom_placement(i).swipeable);
+        // A swipeable custom button crossed between two sparse events must take the
+        // finger too, not only the one it ended up on.
+        let crossed_swipeable = || {
+            let from = self.custom_last_pos.get(&id).copied().unwrap_or(point);
+            self.custom_at(point)
+                .is_some_and(|i| self.custom_placement(i).swipeable)
+                || swipe_samples(from, point, self.aspect()).any(|sample| {
+                    self.custom_at(sample)
+                        .is_some_and(|i| self.custom_placement(i).swipeable)
+                })
+        };
+        let has_swipeable = !started && !ended && crossed_swipeable();
         if self.custom_fingers.contains_key(&id)
             || self.custom_swipe_btn.contains_key(&id)
             || (started && self.custom_at(point).is_some())
@@ -709,26 +716,23 @@ impl TouchControls {
             return false;
         }
 
-        // Moving finger (`!started && !ended`): interpolate along `prev -> point` so even very fast
-        // swipes across multiple controls switch smoothly from one control to the next.
+        // Moving finger (`!started && !ended`): sample the segment from the finger's
+        // last event to this one so even very fast swipes across multiple controls
+        // switch smoothly, and a narrow button crossed between two sparse events is
+        // still touched. The spacing is measured in aspect-corrected screen space.
+        // Swipe-through is gated by each button's `swipeable` flag ("Swipe: ON/OFF" in the
+        // layout editor): a Swipe OFF button is committed to the finger that pressed it —
+        // sliding never releases it and never activates another button.
         let prev = self.custom_last_pos.insert(id, point).unwrap_or(point);
-        let dist = (point[0] - prev[0]).hypot(point[1] - prev[1]);
-        let steps = ((dist / 0.015).ceil() as usize).clamp(1, 12);
         let mut swiped_any = false;
-        let started_on_custom =
-            self.ctrl_origin_fingers.contains(&id) || self.custom_swipe_btn.contains_key(&id);
 
-        for step in 1..=steps {
-            let frac = step as f32 / steps as f32;
-            let sample = [
-                prev[0] + (point[0] - prev[0]) * frac,
-                prev[1] + (point[1] - prev[1]) * frac,
-            ];
+        for sample in swipe_samples(prev, point, self.aspect()) {
             let hit = self.custom_at(sample);
             let prev_btn = self.custom_swipe_btn.get(&id).copied();
 
-            // 1. Release previous custom button when sliding off it onto another button,
-            //    or when sliding into empty space if swipeable (or non-passthrough non-toggleable).
+            // 1. Release the previous custom button when sliding off it — only for
+            //    buttons with Swipe ON (and never for a sneak button, which must stay
+            //    held). A Swipe OFF button keeps firing until its finger lifts.
             if let Some(old_idx) = prev_btn
                 && hit != Some(old_idx)
             {
@@ -743,21 +747,29 @@ impl TouchControls {
                         )
                     })
                 });
-                let new_swipeable = hit.is_some_and(|idx| self.custom_placement(idx).swipeable);
-                let switched_to_other = hit.is_some();
-                let left_non_passthrough =
-                    !is_sneak_btn && !old_placement.passthrough && !old_placement.toggleable;
-                if switched_to_other || old_placement.swipeable || new_swipeable || left_non_passthrough {
+                if !is_sneak_btn && old_placement.swipeable {
                     self.release_custom_finger_key(id);
                     self.custom_swipe_btn.remove(&id);
                     swiped_any = true;
                 }
             }
 
-            // 2. Activate a custom button when sliding onto it (either from another control
-            //    started by this finger, or onto any button marked `swipeable`).
+            // 2. Activate a custom button when a finger slides onto it: the target must
+            //    be marked `swipeable`, and the finger must not be committed to a Swipe
+            //    OFF button (custom or built-in).
+            let committed = self
+                .builtin_swipe_ctrl
+                .get(&id)
+                .copied()
+                .is_some_and(|old| !self.placement(old).swipeable)
+                || self
+                    .custom_swipe_btn
+                    .get(&id)
+                    .copied()
+                    .is_some_and(|old| !self.custom_placement(old).swipeable);
             if let Some(idx) = hit
-                && (started_on_custom || self.custom_placement(idx).swipeable)
+                && !committed
+                && self.custom_placement(idx).swipeable
                 && self.custom_swipe_btn.get(&id) != Some(&idx)
             {
                 if self.custom_fingers.contains_key(&id) {
@@ -1002,6 +1014,41 @@ mod tests {
     }
 
     #[test]
+    fn a_sparse_swipe_onto_a_narrow_swipeable_button_takes_it() {
+        // The finger starts on the camera and its next event lands past a narrow
+        // Swipe: ON button: the segment between the two events crosses it.
+        for (w, h) in [(1920, 1080), (1080, 1920)] {
+            let mut t = TouchControls::default();
+            t.viewport(w, h);
+            t.settings.custom_buttons.clear();
+            let mut b = CustomButton::new("key.keyboard.1".into(), 0);
+            for m in 0..3 {
+                b.layouts[m].center = [0.50, 0.50];
+                b.layouts[m].size = 0.05;
+                b.layouts[m].swipeable = true;
+            }
+            t.settings.custom_buttons.push(b);
+            let start = [0.435, 0.50];
+            let end = [0.565, 0.50];
+            assert_eq!(t.custom_at(start), None);
+            assert_eq!(t.custom_at([0.50, 0.50]), Some(0));
+            assert_eq!(t.custom_at(end), None);
+            t.update(7, start, true, false);
+            // One sparse event jumps clean across the button.
+            t.update(7, end, false, false);
+            assert_eq!(
+                t.key_events(),
+                [
+                    ("key.keyboard.1".into(), true),
+                    ("key.keyboard.1".into(), false)
+                ],
+                "{w}x{h}"
+            );
+            t.update(7, end, false, true);
+        }
+    }
+
+    #[test]
     fn swipe_through_buttons_triggers_each_button_in_sequence_and_zero_opacity_goy_works() {
         let mut t = TouchControls::default();
         t.viewport(1920, 1080);
@@ -1171,9 +1218,8 @@ mod tests {
         t.update(10, [0.50, 0.50], true, false);
         t.update(10, [0.75, 0.50], false, false);
         assert_eq!(t.key_events(), [("key.keyboard.f".into(), true)]);
-        t.update(10, [0.85, 0.50], false, false);
-        let state = t.poll_state();
-        assert!(state.look[0].abs() > 0.0, "passthrough custom button must keep camera look active");
+        let look = t.update(10, [0.85, 0.50], false, false);
+        assert!(look[0].abs() > 0.0, "passthrough custom button must keep camera look active");
         t.update(10, [0.85, 0.50], false, true);
 
         // Swiping back over it toggles it off cleanly.

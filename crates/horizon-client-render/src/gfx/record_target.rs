@@ -56,8 +56,12 @@ impl RecordTarget {
         } else {
             *caps.present_modes.first()?
         };
+        let max_side = device.limits().max_texture_dimension_2d;
         // H.264 wants even sides, and a surface needs two pixels to exist at all.
-        let size = [(size[0].max(2)) & !1, (size[1].max(2)) & !1];
+        let size = [
+            (size[0].clamp(2, max_side)) & !1,
+            (size[1].clamp(2, max_side)) & !1,
+        ];
         if size[0] < 16 || size[1] < 16 {
             return None;
         }
@@ -66,9 +70,10 @@ impl RecordTarget {
             format,
             width: size[0],
             height: size[1],
-            // A codec surface has no display to pace it: Fifo keeps one frame in flight.
+            // A codec surface has no display to pace it: Fifo keeps two frames in flight
+            // so `VK_KHR_swapchain` drivers requiring `minImageCount >= 2` never panic.
             present_mode,
-            desired_maximum_frame_latency: 1,
+            desired_maximum_frame_latency: 2,
             alpha_mode,
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::default(),

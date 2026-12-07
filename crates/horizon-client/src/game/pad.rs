@@ -364,20 +364,39 @@ impl Game<'_> {
                     // When Authoritative Virtual Mouse is active in-game, a short tap/left-click
                     // performs a primary attack (Left Click), while holding performs secondary use.
                     if self.remote.is_some() {
+                        let slot = self.selected;
+                        self.remote_sync_carried(slot);
                         self.remote_start_attack();
                     } else {
-                        self.attack();
+                        self.sync_local_held_equipment();
+                        if let Some(sound) = self.jab() {
+                            self.play_at_feet(sound);
+                            self.hand_strength.reset_attack();
+                        } else {
+                            self.attack();
+                        }
                     }
-                } else if self.entity_targeted()
+                } else if (self.entity_targeted()
+                    || self
+                        .held()
+                        .is_some_and(|s| horizon_client::spear::Kinetic::of(&s.item).is_some()))
                     && self.using.is_none()
                     && self.screen == Screen::Playing
                 {
-                    // Resolve the entity attack now, never as held LMB. A mob
+                    // Resolve the entity attack or spear jab now, never as held LMB. A mob
                     // disappearing before the next tick cannot expose a block.
                     if self.remote.is_some() {
+                        let slot = self.selected;
+                        self.remote_sync_carried(slot);
                         self.remote_start_attack();
                     } else {
-                        self.attack();
+                        self.sync_local_held_equipment();
+                        if let Some(sound) = self.jab() {
+                            self.play_at_feet(sound);
+                            self.hand_strength.reset_attack();
+                        } else {
+                            self.attack();
+                        }
                     }
                 } else if !held_use {
                     // Preserve normal block placement and empty-hand interaction.

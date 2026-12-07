@@ -456,6 +456,10 @@ pub struct Streaming {
     /// Chunks come from a server (`insert_remote`/`forget`): nothing is
     /// generated and columns are only unloaded when the server says so.
     pub remote: bool,
+    /// Replay viewer mode: allow meshing columns even when outer border
+    /// neighbours were never recorded in the `.mcpr` (`Padded::fill` clamps
+    /// missing neighbour columns cleanly).
+    pub mesh_partial_neighbors: bool,
     /// More areas to keep loaded (centre chunk, radius), e.g. around the
     /// players of a server. Each is a square, like vanilla's ticket levels:
     /// chunks finish out to `radius + 1` (Chebyshev) and generation reaches
@@ -886,6 +890,7 @@ impl Streaming {
             generated_total: 0,
             meshed_total: 0,
             remote: false,
+            mesh_partial_neighbors: false,
             extra: Vec::new(),
             cover: None,
             mesh: true,
@@ -986,6 +991,7 @@ impl Streaming {
         self.lit.clear();
         self.meshed.clear();
         self.waiting.clear();
+        self.waiting_area = ((i32::MIN, i32::MIN), i32::MIN, 0);
         self.light_log.clear();
         self.light_snapshots.clear();
         self.deferred.clear();
@@ -1210,16 +1216,19 @@ impl Streaming {
             z,
         )
     }
-    fn region(world: &World, x: i32, z: i32) -> Option<Box<Region>> {
+    fn region(world: &World, x: i32, z: i32, allow_partial: bool) -> Option<Box<Region>> {
+        world.chunks.get(&(x, z))?;
         let mut region: Region = Default::default();
         for dz in 0..3 {
             for dx in 0..3 {
-                region[dz][dx] = Some(
-                    world
-                        .chunks
-                        .get(&(x + dx as i32 - 1, z + dz as i32 - 1))?
-                        .clone(),
-                );
+                let col = world
+                    .chunks
+                    .get(&(x + dx as i32 - 1, z + dz as i32 - 1))
+                    .cloned();
+                if col.is_none() && !allow_partial {
+                    return None;
+                }
+                region[dz][dx] = col;
             }
         }
         Some(Box::new(region))
@@ -1286,6 +1295,22 @@ impl Streaming {
             && self.lighting.is_empty()
             && self.meshing.is_empty()
             && self.pending() == 0)
+    }
+    /// Whether any loaded chunk within view distance still has dirty or waiting
+    /// sections that have not yet been scheduled/uploaded for meshing.
+    pub fn has_unmeshed_in_view(&self, world: &World) -> bool {
+        let ranges = self.ranges();
+        for ((x, z), _) in world.dirty_sections.columns() {
+            if world.chunks.contains_key(&(x, z)) && ranges.in_view(x, z) {
+                return true;
+            }
+        }
+        for &(x, _, z) in &self.waiting {
+            if world.chunks.contains_key(&(x, z)) && ranges.in_view(x, z) {
+                return true;
+            }
+        }
+        false
     }
     /// How much work each stage holds: queued jobs, then what is in flight or
     /// waiting at each step from generation to meshing.
@@ -1717,12 +1742,23 @@ impl Streaming {
             // in `dirty_light` here can't be lit yet (a neighbour of theirs is
             // missing): waiting for them could last until the player comes
             // back.
-            let ready = (-1..=1).all(|dz| {
-                (-1..=1).all(|dx| {
-                    let n = (x + dx, z + dz);
-                    self.lit.contains(&n) && !self.lighting.contains_key(&n)
+            let ready = if self.mesh_partial_neighbors {
+                self.lit.contains(&(x, z))
+                    && (-1..=1).all(|dz| {
+                        (-1..=1).all(|dx| {
+                            let n = (x + dx, z + dz);
+                            !self.lighting.contains_key(&n)
+                                && (!world.chunks.contains_key(&n) || self.lit.contains(&n))
+                        })
+                    })
+            } else {
+                (-1..=1).all(|dz| {
+                    (-1..=1).all(|dx| {
+                        let n = (x + dx, z + dz);
+                        self.lit.contains(&n) && !self.lighting.contains_key(&n)
+                    })
                 })
-            });
+            };
             if !ready {
                 continue;
             }
@@ -1737,8 +1773,9 @@ impl Streaming {
         // capacity frees; `requeue` then has a small queue to keep close.
         let room = (self.threads.len() * 32).saturating_sub(self.meshing.len());
         nearest_first(&mut candidates, room);
+        let allow_partial = self.mesh_partial_neighbors;
         for (_, x, z, sections) in candidates {
-            let Some(region) = Self::region(world, x, z) else {
+            let Some(region) = Self::region(world, x, z, allow_partial) else {
                 continue;
             };
             world.dirty_sections.take_column(x, z);

@@ -3070,6 +3070,7 @@ impl Game<'_> {
     ) -> bool {
         let post_attack_if_alive = std::mem::take(&mut self.combat.post_attack_if_alive);
         let rocket = std::mem::take(&mut self.combat.rocket_hit);
+        let attacker_weapon = self.combat.player_attacker_weapon.take();
         // ServerPlayer.canHarmPlayer refused another player's projectile.
         if self.creative || self.combat.refuse_player_hit {
             self.combat.forget_noted(false);
@@ -3088,10 +3089,14 @@ impl Game<'_> {
         let blocking = self.player_blocking(from, damage_type, false);
         let raised = blocking.is_some();
         // Melee: the attacker stands at `from` (another player's hit has no mob behind it).
+        let is_player_melee = matches!(
+            damage_type,
+            "minecraft:player_attack" | "minecraft:mace_smash" | "minecraft:spear"
+        );
         let attacker = match known {
             Some(known) => known,
             None => from
-                .filter(|_| !projectile && damage_type != "minecraft:player_attack")
+                .filter(|_| !projectile && !is_player_melee)
                 .and_then(|from| {
                     self.mobs
                         .iter()
@@ -3126,9 +3131,33 @@ impl Game<'_> {
         let owner = owner.filter(|_| projectile);
         let causing = known.flatten().or(owner).map_or(0, |id| id as i32);
         let mut outcome = horizon_client::health::BlockOutcome::default();
+        let items = world_items!(self);
+        let enchantments = &world_stations!(self).enchantments;
+        let random = &mut self.world.random;
+        let ctx = horizon_client::enchant::EffectContext {
+            this: Some("minecraft:player"),
+            attacker: Some("minecraft:player"),
+            direct_attacker: Some("minecraft:player"),
+            is_direct: true,
+            damage_type: Some(damage_type),
+            items: Some(items),
+            ..Default::default()
+        };
+        let mut breach = |fraction: f32| {
+            enchantments.modify_value(
+                attacker_weapon.as_ref(),
+                "minecraft:armor_effectiveness",
+                &ctx,
+                random,
+                fraction,
+            )
+        };
+        let armor_eff: Option<&mut dyn FnMut(f32) -> f32> = attacker_weapon
+            .as_ref()
+            .map(|_| &mut breach as &mut dyn FnMut(f32) -> f32);
         if let Some(player) = self.player.as_mut()
             && let Some(id) = self.motion.health.damage.id(damage_type)
-            && let Ok(o) = player.hurt_caused_by(
+            && let Ok(o) = player.hurt_caused_by_with_armor(
                 &self.motion.health,
                 self.world.health_rules,
                 id,
@@ -3136,6 +3165,7 @@ impl Game<'_> {
                 blocking,
                 living_cause,
                 causing,
+                armor_eff,
             )
             && {
                 outcome = o;
@@ -6160,7 +6190,7 @@ impl Game<'_> {
                     0,
                     out,
                 );
-                if a.arrow.as_ref().is_some_and(|s| s.on_fire()) {
+                if a.fire_ticks > 0 || a.arrow.as_ref().is_some_and(|s| s.on_fire()) {
                     flame_geometry(atlas, c, 0.5, 0.5, self.yaw, light, out);
                 }
                 continue;

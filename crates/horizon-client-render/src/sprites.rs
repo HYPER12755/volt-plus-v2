@@ -115,8 +115,13 @@ static TEXTURE_BUDGET: std::sync::atomic::AtomicU64 =
 /// The block textures' budget from the `textureBudgetMiB` setting (0 for the default), for
 /// resources loaded from now on.
 pub fn set_texture_budget(mib: u32) {
+    let default_budget = if crate::android_runtime::is_low_ram_android() {
+        128 << 20
+    } else {
+        DEFAULT_TEXTURE_BUDGET
+    };
     let bytes = match mib {
-        0 => DEFAULT_TEXTURE_BUDGET,
+        0 => default_budget,
         mib => u64::from(mib) << 20,
     };
     TEXTURE_BUDGET.store(bytes, std::sync::atomic::Ordering::Relaxed);
@@ -266,6 +271,8 @@ impl Sprites {
         }
         let mut resized = Vec::with_capacity(self.native.len());
         self.pixels.clear();
+        let pixel_bytes = (layers * u64::from(size) * u64::from(size) * 4) as usize;
+        self.pixels.reserve_exact(pixel_bytes);
         for (from, frames, initial) in &self.native {
             let frames: Arc<Vec<Vec<u8>>> =
                 Arc::new(frames.iter().map(|f| resample(f, *from, size)).collect());

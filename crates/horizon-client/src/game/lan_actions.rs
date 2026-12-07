@@ -539,9 +539,12 @@ impl Game<'_> {
             &mut self.applied_modifiers,
             std::mem::take(&mut play.modifiers),
         );
-        // Its worn armour on its attributes, when it changed.
+        // Its worn armour and held hands on its attributes, when it changed.
+        let main_stack = self.inventory.get(self.selected).cloned().flatten();
+        self.attack_item = main_stack.as_ref().map(|s| s.item.clone());
         let mut equipped: Vec<Option<ItemStack>> = self.armor.to_vec();
-        equipped.push(self.inventory.get(self.selected).cloned().flatten());
+        equipped.push(main_stack);
+        equipped.push(self.offhand.clone());
         if play.equipped.as_ref() != Some(&equipped) {
             self.apply_equipment();
             play.equipped = Some(equipped);
@@ -1723,22 +1726,32 @@ impl Game<'_> {
                 8 if !spectator => self.guest_jab(host, conn),
                 _ => {}
             },
-            // handleSetCarriedItem: a new slot stops a main-hand use.
+            // handleSetCarriedItem: a new slot stops a main-hand use and resets
+            // the attack-strength ticker if the main-hand item changed, so a
+            // same-tick weapon swap reads the new weapon's cooldown immediately.
             S::SetCarriedItem(p) => {
                 let g = &mut host.hub.guests[gi];
                 if !(0..9).contains(&p.slot) {
                     eprintln!("{} tried to set an invalid carried item", g.name);
                     return;
                 }
-                let changed = g.selected != p.slot as usize;
-                g.selected = p.slot as usize;
-                if let Some(play) = host.play.get_mut(&conn)
-                    && changed
-                    && play
-                        .using
-                        .is_some_and(|(slot, _)| slot != super::shield::OFFHAND_SLOT)
-                {
-                    play.using = None;
+                let next_slot = p.slot as usize;
+                let changed = g.selected != next_slot;
+                let prev_item = g.inventory.get(g.selected).cloned().flatten().map(|s| s.item);
+                let next_item = g.inventory.get(next_slot).cloned().flatten().map(|s| s.item);
+                g.selected = next_slot;
+                if let Some(play) = host.play.get_mut(&conn) {
+                    if changed
+                        && play
+                            .using
+                            .is_some_and(|(slot, _)| slot != super::shield::OFFHAND_SLOT)
+                    {
+                        play.using = None;
+                    }
+                    if prev_item != next_item {
+                        play.attack_ticks = 0;
+                        play.attack_item = next_item;
+                    }
                 }
             }
             // ServerGamePacketListenerImpl.handlePunch: the main hand swings

@@ -535,6 +535,11 @@ impl Game<'_> {
             e.pitch = p.pitch;
             e.velocity = at(p.velocity);
             e.needs_sync = p.needs_sync;
+            let on_fire = p.fire_ticks > 0 || p.arrow.as_ref().is_some_and(|a| a.on_fire());
+            if on_fire {
+                e.meta.push((0, serializer::BYTE, Value::Byte(0x01)));
+            }
+            e.defaults.push((0, serializer::BYTE, Value::Byte(0)));
             // Projectile.getAddEntityPacket: the owner's id.
             e.data = match p.guest.and_then(|conn| hub.guest(conn)) {
                 Some(g) => g.entity_id,

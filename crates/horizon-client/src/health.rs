@@ -356,6 +356,28 @@ impl PlayerMotion {
         living_cause: bool,
         causing: i32,
     ) -> Result<BlockOutcome> {
+        self.hurt_caused_by_with_armor(
+            resources,
+            rules,
+            source,
+            amount,
+            blocking,
+            living_cause,
+            causing,
+            None,
+        )
+    }
+    pub fn hurt_caused_by_with_armor(
+        &mut self,
+        resources: &HealthResources,
+        rules: HealthRules,
+        source: DamageTypeId,
+        amount: f32,
+        blocking: Option<Blocking>,
+        living_cause: bool,
+        causing: i32,
+        armor_effectiveness: Option<&mut dyn FnMut(f32) -> f32>,
+    ) -> Result<BlockOutcome> {
         if self.client_side {
             return Ok(BlockOutcome::default());
         }
@@ -370,46 +392,53 @@ impl PlayerMotion {
         let source_name = source.definition().name.clone();
         let totem_ready = self.health.totem_ready;
         let invulnerable = self.invulnerable;
+        let (outcome, totem_fired) = {
+            let h = &mut self.health;
+            let mut environment = Environment {
+                entity: self.entity_id,
+                causing,
+                invulnerable,
+                client_loaded: self.client_loaded,
+                rules,
+                source,
+                living_cause,
+                events: &mut self.events,
+                dead: &mut h.dead,
+                sync_velocity: &mut h.sync_velocity,
+                game_time: h.game_time,
+                status: self.status.clone(),
+                blocking,
+                blocked: 0.0,
+                fully_blocked: false,
+                block_sound: false,
+                knocked: false,
+                totem: totem_ready,
+                totem_fired: false,
+                canceled: false,
+                armor_effectiveness,
+            };
+            let hurt = ServerPlayerCombat::new(
+                &mut self.attributes,
+                &mut h.data,
+                &mut h.food,
+                h.ids,
+                &mut environment,
+            )?
+            .hurt(&mut h.hurt, amount)?;
+            (
+                BlockOutcome {
+                    hurt,
+                    blocked: environment.blocked,
+                    fully_blocked: environment.fully_blocked,
+                    sound: environment.block_sound,
+                    knockback: environment.knocked,
+                    canceled: environment.canceled,
+                },
+                environment.totem_fired,
+            )
+        };
         let h = &mut self.health;
-        let mut environment = Environment {
-            entity: self.entity_id,
-            causing,
-            invulnerable,
-            client_loaded: self.client_loaded,
-            rules,
-            source,
-            living_cause,
-            events: &mut self.events,
-            dead: &mut h.dead,
-            sync_velocity: &mut h.sync_velocity,
-            game_time: h.game_time,
-            status: self.status.clone(),
-            blocking,
-            blocked: 0.0,
-            fully_blocked: false,
-            block_sound: false,
-            knocked: false,
-            totem: totem_ready,
-            totem_fired: false,
-            canceled: false,
-        };
-        let hurt = ServerPlayerCombat::new(
-            &mut self.attributes,
-            &mut h.data,
-            &mut h.food,
-            h.ids,
-            &mut environment,
-        )?
-        .hurt(&mut h.hurt, amount)?;
-        let outcome = BlockOutcome {
-            hurt,
-            blocked: environment.blocked,
-            fully_blocked: environment.fully_blocked,
-            sound: environment.block_sound,
-            knockback: environment.knocked,
-            canceled: environment.canceled,
-        };
-        if environment.totem_fired {
+        if totem_fired {
             h.totem_used = true;
             h.totem_ready = false;
         }
@@ -460,7 +489,7 @@ impl PlayerMotion {
         Ok(())
     }
 }
-pub(crate) struct Environment<'a> {
+pub(crate) struct Environment<'a, 'b> {
     /// The player's entity id, and the causing entity's (0: none or not known).
     pub(crate) entity: i32,
     pub(crate) causing: i32,
@@ -492,6 +521,7 @@ pub(crate) struct Environment<'a> {
     pub(crate) totem_fired: bool,
     /// A native mod canceled the hit (`living_incoming_damage`).
     pub(crate) canceled: bool,
+    pub(crate) armor_effectiveness: Option<&'b mut dyn FnMut(f32) -> f32>,
 }
 /// `LivingEntity.applyItemBlocking` inputs for a raised `BlocksAttacks` item:
 /// reductions whose damage-type sets are already matched against the source.
@@ -568,7 +598,7 @@ impl horizon_world::blocking_rules::TypeMatchWorld for MatchedSets {
         Ok(set)
     }
 }
-impl Environment<'_> {
+impl Environment<'_, '_> {
     fn event(&mut self, event: HealthEvent) {
         self.events.push(MotionEvent::Health(event));
     }
@@ -581,27 +611,30 @@ impl Environment<'_> {
         Ok(())
     }
 }
-impl Observer for Environment<'_> {
+impl Observer for Environment<'_, '_> {
     type Error = io::Error;
     fn updated(&mut self, data: &mut SyncedFloats, id: u8) -> io::Result<()> {
         Updates(self.events).updated(data, id)
     }
 }
-impl ArmorWorld for Environment<'_> {
+impl ArmorWorld for Environment<'_, '_> {
     type Error = io::Error;
     type Weapon = ();
     type ServerLevel = ();
     fn weapon(&mut self) -> io::Result<Option<()>> {
-        Ok(None)
+        Ok(self.armor_effectiveness.as_ref().map(|_| ()))
     }
     fn server_level(&mut self) -> io::Result<Option<()>> {
         Ok(Some(()))
     }
     fn modify_armor_effectiveness(&mut self, _: (), _: (), value: f32) -> io::Result<f32> {
-        Ok(value)
+        Ok(match self.armor_effectiveness.as_mut() {
+            Some(modify) => modify(value).clamp(0.0, 1.0),
+            None => value,
+        })
     }
 }
-impl ServerDamageEnvironment<Attributes> for Environment<'_> {
+impl ServerDamageEnvironment<Attributes> for Environment<'_, '_> {
     type Attacker = ();
     fn invulnerable(&mut self) -> io::Result<bool> {
         damage_immunity::server_player_immunity(self)
@@ -670,12 +703,12 @@ impl ServerDamageEnvironment<Attributes> for Environment<'_> {
         self.phase("entity-damage")
     }
 }
-impl CombatEnvironment<Attributes> for Environment<'_> {
+impl CombatEnvironment<Attributes> for Environment<'_, '_> {
     fn dead_flag(&self) -> bool {
         *self.dead
     }
 }
-impl ImmunityWorld for Environment<'_> {
+impl ImmunityWorld for Environment<'_, '_> {
     type Error = io::Error;
     fn removed(&self) -> bool {
         false
@@ -719,7 +752,7 @@ impl ImmunityWorld for Environment<'_> {
         Ok(self.client_loaded)
     }
 }
-impl HurtWorld for Environment<'_> {
+impl HurtWorld for Environment<'_, '_> {
     type Error = io::Error;
     type Source = DamageTypeId;
     type UseItem = ();
@@ -875,7 +908,7 @@ impl HurtWorld for Environment<'_> {
         Ok(())
     }
 }
-impl PlayerHurtWorld for Environment<'_> {
+impl PlayerHurtWorld for Environment<'_, '_> {
     fn ability_invulnerable(&self) -> bool {
         self.invulnerable
     }
@@ -897,7 +930,7 @@ impl PlayerHurtWorld for Environment<'_> {
         Ok(self.rules.difficulty)
     }
 }
-impl ServerPlayerHurtWorld for Environment<'_> {
+impl ServerPlayerHurtWorld for Environment<'_, '_> {
     type Player = ();
     type Arrow = ();
     fn causing_entity(&mut self, _: &mut State) -> io::Result<CausingEntity<(), ()>> {

@@ -67,6 +67,10 @@ pub(super) struct Strike {
     /// The attacker's main-hand item with a custom name, for the death
     /// message's `.item` form.
     item: Option<horizon_client::text::Text>,
+    /// The attacker's weapon stack for `modifyArmorEffectiveness` (Breach)
+    /// and the melee damage type (`mace_smash` vs `player_attack`).
+    weapon: Option<horizon_client::items::ItemStack>,
+    damage_type: &'static str,
 }
 
 /// A sweep attack's reach to the other players (`Player.doSweepAttack`),
@@ -178,6 +182,12 @@ impl Game<'_> {
     pub(super) fn pvp_strike(&mut self) -> Option<Strike> {
         let p = self.player.as_ref()?;
         let from = [p.position.x, p.position.y, p.position.z];
+        let damage_type = if self.smash_attack() {
+            "minecraft:mace_smash"
+        } else {
+            "minecraft:player_attack"
+        };
+        let weapon = self.held().cloned();
         let (amount, scale, crit, magic) = self.melee_damage("minecraft:player", true);
         let sweep = self.sweep_attack_position(scale, crit);
         let (strength, knockback_attack) = self.extra_knockback("minecraft:player", scale);
@@ -205,6 +215,8 @@ impl Game<'_> {
             knockback_attack,
             team: self.player_team().cloned(),
             item: self.main_hand_custom_name(),
+            weapon,
+            damage_type,
         })
     }
 
@@ -348,11 +360,13 @@ impl Game<'_> {
         };
         let land = |g: &mut Self| {
             g.combat.player_attacker = Some((s.from, s.disable_blocking));
+            g.combat.player_attacker_weapon = s.weapon.clone();
             if let Some((id, name)) = attacker_note.clone() {
-                g.note_player_attacker("minecraft:player_attack", id as u32, name, s.item.clone());
+                g.note_player_attacker(s.damage_type, id as u32, name, s.item.clone());
             }
-            let hurt = g.mob_hits_player(s.amount, s.from, "minecraft:player_attack");
+            let hurt = g.mob_hits_player(s.amount, s.from, s.damage_type);
             g.combat.player_attacker = None;
+            g.combat.player_attacker_weapon = None;
             let (strength, xd, zd) = s.knockback;
             if hurt && strength > 0.0 {
                 g.knock_back_player(f64::from(strength), xd, zd);

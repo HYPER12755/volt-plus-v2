@@ -401,6 +401,18 @@ impl ReplayRecorder {
         }
     }
 
+    /// Writes an already-encoded play packet body at timestamp 0, used for the
+    /// synthesized initial world snapshot when recording starts mid-session.
+    pub fn record_play_body_at_start(&self, body: &[u8]) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = guard.as_mut() {
+            if r.paused_since.is_some() || r.in_configuration {
+                return;
+            }
+            let _ = r.write_body_at(0, body);
+        }
+    }
+
     pub fn record_player_uuid(&self, uuid: u128) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(r) = guard.as_mut() {

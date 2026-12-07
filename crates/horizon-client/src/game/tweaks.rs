@@ -395,13 +395,59 @@ impl Game<'_> {
         buttons.push(((160.0, self.screen_height() - 95.0), (9..36).collect()));
         buttons
     }
-    /// The sort buttons: a bordered square with three bars, lighter under
-    /// the cursor.
-    pub(super) fn draw_sort_buttons(&self, batch: &mut HudBatch, ox: f32, oy: f32) {
+    /// Dump All buttons of the open screen: their corner (from the screen's)
+    /// and the slots each dumps (`Input::Throw` with button 1 = Ctrl+Q whole-stack
+    /// drop on every non-empty slot). Available in the survival inventory and
+    /// chest-like storage screens.
+    pub(super) fn dump_buttons(&self) -> Vec<((f32, f32), Vec<usize>, &'static str)> {
+        if self.screen != Screen::Inventory
+            || self.station.is_some()
+            || self.mount_active()
+            || self.native_screen_height().is_some()
+        {
+            return Vec::new();
+        }
+        let chest_like = if self.remote.is_some() {
+            self.remote_storage_open()
+        } else {
+            match self.container_kind() {
+                None => false,
+                Some(BlockEntity::Chest(_)) => {
+                    self.chest_rows().is_some() || self.container_block_is_shulker()
+                }
+                Some(_) => false,
+            }
+        };
+        let sort_on = self.settings.extras.sort;
+        let x = if sort_on { 149.0 } else { 160.0 };
+        let mut buttons = Vec::new();
+        let container: Vec<usize> = self
+            .slots()
+            .into_iter()
+            .filter(|s| (300..500).contains(s))
+            .collect();
+        if chest_like && !container.is_empty() {
+            buttons.push(((x, 5.0), container.clone(), "Dump Container"));
+        }
+        let player_slots: Vec<usize> = if container.is_empty() {
+            (0..36).collect()
+        } else {
+            (9..36).collect()
+        };
+        buttons.push((
+            (x, self.screen_height() - 95.0),
+            player_slots,
+            "Dump All",
+        ));
+        buttons
+    }
+    /// The sort and dump buttons: bordered 9x9 squares, lighter under the
+    /// cursor. Returns the hovered Dump button tooltip label if any.
+    pub(super) fn draw_sort_buttons(&self, batch: &mut HudBatch, ox: f32, oy: f32) -> Option<&'static str> {
         let atlas = &self.gui.atlas;
+        let (cx, cy) = self.cursor;
         for ((x, y), _) in self.sort_buttons() {
             let (x, y) = (ox + x, oy + y);
-            let (cx, cy) = self.cursor;
             let hovered = cx >= x && cx < x + SORT_BUTTON && cy >= y && cy < y + SORT_BUTTON;
             let face = if hovered {
                 rgba(220, 220, 220, 255)
@@ -422,8 +468,40 @@ impl Game<'_> {
                 batch.fill(atlas, x + 2.0, by, w, 1.0, rgba(55, 55, 55, 255));
             }
         }
+        let mut tooltip = None;
+        for ((x, y), _, label) in self.dump_buttons() {
+            let (x, y) = (ox + x, oy + y);
+            let hovered = cx >= x && cx < x + SORT_BUTTON && cy >= y && cy < y + SORT_BUTTON;
+            if hovered {
+                tooltip = Some(label);
+            }
+            let face = if hovered {
+                rgba(235, 190, 190, 255)
+            } else {
+                rgba(160, 160, 160, 255)
+            };
+            batch.fill(atlas, x, y, SORT_BUTTON, SORT_BUTTON, rgba(55, 55, 55, 255));
+            batch.fill(
+                atlas,
+                x + 1.0,
+                y + 1.0,
+                SORT_BUTTON - 2.0,
+                SORT_BUTTON - 2.0,
+                face,
+            );
+            let ink = if hovered {
+                rgba(140, 35, 35, 255)
+            } else {
+                rgba(55, 55, 55, 255)
+            };
+            // Downward dump arrow + tray bar inside the 9x9 button.
+            batch.fill(atlas, x + 4.0, y + 2.0, 1.0, 4.0, ink);
+            batch.fill(atlas, x + 3.0, y + 4.0, 3.0, 1.0, ink);
+            batch.fill(atlas, x + 2.0, y + 6.0, 5.0, 1.0, ink);
+        }
+        tooltip
     }
-    /// A left press on a sort button sorts its slots (true).
+    /// A left press on a sort or dump button runs its action (true).
     pub(super) fn sort_press(&mut self) -> bool {
         let Some(r) = self.renderer.as_ref() else {
             return false;
@@ -431,15 +509,46 @@ impl Game<'_> {
         let batch = HudBatch::new([r.config.width, r.config.height]);
         let (ox, oy) = self.inventory_origin(&batch);
         let (cx, cy) = self.cursor;
-        let hit = self.sort_buttons().into_iter().find(|((x, y), _)| {
+        if let Some((_, slots)) = self.sort_buttons().into_iter().find(|((x, y), _)| {
             let (x, y) = (ox + x, oy + y);
             cx >= x && cx < x + SORT_BUTTON && cy >= y && cy < y + SORT_BUTTON
-        });
-        let Some((_, slots)) = hit else {
-            return false;
-        };
-        self.sort_slots(&slots);
-        true
+        }) {
+            self.audio.play_button_click();
+            self.sort_slots(&slots);
+            return true;
+        }
+        if let Some((_, slots, _)) = self.dump_buttons().into_iter().find(|((x, y), _, _)| {
+            let (x, y) = (ox + x, oy + y);
+            cx >= x && cx < x + SORT_BUTTON && cy >= y && cy < y + SORT_BUTTON
+        }) {
+            self.audio.play_button_click();
+            self.dump_slots(&slots);
+            return true;
+        }
+        false
+    }
+    /// Dumps every non-empty stack in `slots` out into the world (`Input::Throw`
+    /// with button 1 = whole stack, matching vanilla Ctrl+Q).
+    fn dump_slots(&mut self, slots: &[usize]) {
+        if self.carried.is_some() {
+            return;
+        }
+        let ops: Vec<(Option<usize>, i32, Input)> = slots
+            .iter()
+            .copied()
+            .filter(|&s| self.slot_view(s).is_some())
+            .map(|s| (Some(s), 1, Input::Throw))
+            .collect();
+        if ops.is_empty() {
+            return;
+        }
+        if self.remote.is_some() {
+            self.remote_menu_ops(&ops);
+        } else if self.menu_ops(&ops)
+            && let Some(key) = self.container
+        {
+            self.container_changed(key);
+        }
     }
     /// The sort key: sorts the part under the cursor (the container when
     /// the cursor is over no slot).

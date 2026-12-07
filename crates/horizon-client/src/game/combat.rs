@@ -108,6 +108,9 @@ pub(super) struct CombatTracker {
     /// stand and the seconds their weapon disables a shield for
     /// (`getSecondsToDisableBlocking`).
     pub(super) player_attacker: Option<([f64; 3], f32)>,
+    /// The attacking player's weapon stack for `modifyArmorEffectiveness`
+    /// (Breach) during `hurt_player_from`.
+    pub(super) player_attacker_weapon: Option<horizon_client::items::ItemStack>,
     /// While set, a sweep attack's reach to the other players is kept here
     /// instead of landing, for the caller that holds the LAN host.
     pub(super) sweeps: Option<Vec<super::lan_pvp::Sweep>>,

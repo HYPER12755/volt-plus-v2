@@ -678,8 +678,14 @@ impl Graphics {
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         let auto = if cfg!(target_os = "android") {
             // Mobile big.LITTLE SoCs (e.g. 2x Cortex-A75 + 6x Cortex-A55 on Helio G85)
-            // need 4 cores free for android_main, integrated Server, Audio, and Vulkan driver.
-            cores.saturating_sub(2).clamp(1, 4)
+            // need cores free for android_main, integrated Server, Audio, and Vulkan driver;
+            // <=6 GB RAM phones cap at 3 worker threads so temporary chunk/proto allocations stay bounded.
+            let cap = if crate::android_runtime::is_low_ram_android() {
+                3
+            } else {
+                4
+            };
+            cores.saturating_sub(2).clamp(1, cap)
         } else {
             cores.saturating_sub(1).max(1)
         };

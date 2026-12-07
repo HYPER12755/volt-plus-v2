@@ -2944,8 +2944,10 @@ impl Loading {
             self.menu
                 .touch
                 .sync_viewport_cursor(&mut self.menu.cursor, [batch.width, batch.height]);
-            if self.menu.controls.settings.virtual_mouse_enabled
-                && (self.menu.touch.virtual_mouse || crate::keyboard_mouse_input())
+            if self.menu.controls.editor.is_none()
+                && ((self.menu.controls.settings.virtual_mouse_enabled
+                    && self.menu.touch.virtual_mouse)
+                    || crate::keyboard_mouse_input())
             {
                 horizon_client::touch_ui::draw_pointer_styled(
                     batch,

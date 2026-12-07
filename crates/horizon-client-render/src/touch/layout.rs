@@ -2558,6 +2558,10 @@ impl Settings {
         }
         p
     }
+    /// The active scheme's placements, for editing in place (the editor and tests).
+    pub fn placements_mut(&mut self) -> &mut [Placement; 14] {
+        &mut self.layouts[self.mode.index()]
+    }
 }
 pub fn contains([x, y, w, h]: [f32; 4], p: [f32; 2]) -> bool {
     (x..=x + w).contains(&p[0]) && (y..=y + h).contains(&p[1])
@@ -2898,8 +2902,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
 
         let mut settings = Settings::default();
-        assert!(settings.virtual_mouse_enabled);
-        settings.virtual_mouse_enabled = false;
+        // The virtual mouse is OFF unless previously enabled by the user
+        // (touch.rs's visibility rules keep this default authoritative).
+        assert!(!settings.virtual_mouse_enabled);
+        settings.virtual_mouse_enabled = true;
         settings.virtual_mouse_sensitivity = 1.75;
         settings.virtual_mouse_pointer_scale = 1.6;
         settings.vibrate = false;
@@ -2909,14 +2915,14 @@ mod tests {
         assert!(settings.sprint_toggle);
 
         settings.switch_control_system(&tmp, ControlStyle::GoyControl);
-        assert!(!settings.virtual_mouse_enabled);
+        assert!(settings.virtual_mouse_enabled);
         assert_eq!(settings.virtual_mouse_sensitivity, 1.75);
         assert_eq!(settings.virtual_mouse_pointer_scale, 1.6);
         assert!(!settings.vibrate);
         assert!(settings.auto_jump);
 
         settings.switch_control_system(&tmp, ControlStyle::Mcpe);
-        assert!(!settings.virtual_mouse_enabled);
+        assert!(settings.virtual_mouse_enabled);
         assert_eq!(settings.virtual_mouse_sensitivity, 1.75);
         assert_eq!(settings.virtual_mouse_pointer_scale, 1.6);
         assert!(!settings.vibrate);
