@@ -1186,6 +1186,12 @@ impl TouchUi {
         if !self.expanded {
             return;
         }
+        // In a menu the keyboard strip (F3, F5, Chat, Keys, the key grid) sits over the screen's
+        // own buttons and lists, where a tap misses both. Keep the bar that opens it and the
+        // Back button above; the keys themselves belong to gameplay.
+        if menu {
+            return;
+        }
         for (label, x, width) in [
             ("...", 3.0, 33.0),
             ("F3", 39.0, 33.0),

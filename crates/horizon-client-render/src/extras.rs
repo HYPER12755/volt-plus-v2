@@ -125,6 +125,9 @@ pub struct Extras {
     /// "Playing Volt+" on the player's Discord profile, with the mode, the dimension and the
     /// time played (`discord_presence`; on by default).
     pub discord_presence: bool,
+    /// Discord drawing on top of the game (its overlay, voice-chat bubbles): the extras that
+    /// buy the most frames are set for headroom when this goes on (`Game::discord_overlay_mode`).
+    pub discord_overlay_mode: bool,
     /// Native built-in Volt+ Extras mods housed in the Control Hub's Volt+ Extras tab.
     pub volt: VoltExtras,
     /// Native built-in Volt Shaders configuration (`Page::VoltShaders`).
@@ -162,6 +165,7 @@ impl Default for Extras {
             no_ai: false,
             agent_control: false,
             discord_presence: true,
+            discord_overlay_mode: false,
             volt: VoltExtras::default(),
             volt_shaders: horizon_shader_api::volt_shaders::VoltShadersConfig::default(),
         }
@@ -239,6 +243,7 @@ impl Extras {
                 horizon_core::no_ai::KEY => e.no_ai = flag(e.no_ai),
                 "agentControl" => e.agent_control = flag(e.agent_control),
                 "discordPresence" => e.discord_presence = flag(e.discord_presence),
+                "discordOverlayMode" => e.discord_overlay_mode = flag(e.discord_overlay_mode),
                 k if k.starts_with("volt.") => e.volt.parse_key(k, value),
                 _ => {}
             }
@@ -247,7 +252,7 @@ impl Extras {
     }
     pub fn serialize(&self) -> String {
         let mut s = format!(
-            "fullbright:{}\ndynamicLights:{}\nzoom:{}\nzoomKey:{}\nzoomLevel:{}\nzoomSmooth:{}\nzoomSensitivity:{}\nfps:{}\nfpsCorner:{}\nfpsLows:{}\nkeystrokes:{}\nkeystrokesCorner:{}\nkeystrokesCps:{}\nmovedToMods:{}\nminimap:{}\nminimapCorner:{}\nminimapSize:{}\nminimapShape:{}\nminimapZoom:{}\nminimapRotate:{}\nautoReconnect:{}\nownNameTag:{}\nmouseTweaks:{}\nmouseTweaksWheel:{}\nsort:{}\nsortKey:{}\n{}:{}\nagentControl:{}\ndiscordPresence:{}\n",
+            "fullbright:{}\ndynamicLights:{}\nzoom:{}\nzoomKey:{}\nzoomLevel:{}\nzoomSmooth:{}\nzoomSensitivity:{}\nfps:{}\nfpsCorner:{}\nfpsLows:{}\nkeystrokes:{}\nkeystrokesCorner:{}\nkeystrokesCps:{}\nmovedToMods:{}\nminimap:{}\nminimapCorner:{}\nminimapSize:{}\nminimapShape:{}\nminimapZoom:{}\nminimapRotate:{}\nautoReconnect:{}\nownNameTag:{}\nmouseTweaks:{}\nmouseTweaksWheel:{}\nsort:{}\nsortKey:{}\n{}:{}\nagentControl:{}\ndiscordPresence:{}\ndiscordOverlayMode:{}\n",
             bool_text(self.fullbright),
             bool_text(self.dynamic_lights),
             bool_text(self.zoom),
@@ -282,6 +287,7 @@ impl Extras {
             bool_text(self.no_ai),
             bool_text(self.agent_control),
             bool_text(self.discord_presence),
+            bool_text(self.discord_overlay_mode),
         );
         self.volt.serialize_into(&mut s);
         s
@@ -417,6 +423,9 @@ pub enum Item {
     AgentControl,
     /// On the Horizon Settings page.
     DiscordPresence,
+    /// On the Horizon Settings page, beside Rich Presence: the game set up for headroom while
+    /// Discord draws over it.
+    DiscordOverlay,
 }
 /// The Extras page: headers and items.
 pub fn rows() -> Vec<Result<Item, &'static str>> {
@@ -450,6 +459,7 @@ impl Item {
             Item::NoAi => "No AI",
             Item::AgentControl => "Agent Control",
             Item::DiscordPresence => "Enable Discord Rich Presence",
+            Item::DiscordOverlay => "Play with Discord on top",
         }
     }
     /// The switch this setting belongs to: it does nothing while that is off.
@@ -459,7 +469,7 @@ impl Item {
             MouseTweaksWheel => MouseTweaks,
             SortKey => Sort,
             Fullbright | DynamicLights | OwnNameTag | MouseTweaks | Sort | AutoReconnect | NoAi
-            | AgentControl | DiscordPresence => {
+            | AgentControl | DiscordPresence | DiscordOverlay => {
                 return None;
             }
         })
@@ -491,6 +501,9 @@ impl Item {
             }
             Item::NoAi => {
                 "Hides and turns off every AI feature: agent control, horizon-ctl and the MCP servers. The launcher's switch too."
+            }
+            Item::DiscordOverlay => {
+                "Sets the game up for headroom while Discord draws over it (voice chat, its overlay): animated textures, backdrop blur and view bobbing off, render distance at most 12. Change them again under Video whenever you like."
             }
             Item::DiscordPresence => {
                 "Shows Playing Volt+ on your Discord profile while Discord runs: the launcher or world, which server you are playing on, game mode, dimension, biome, online players, ping, shaders and time played."
@@ -525,6 +538,7 @@ impl Item {
             Item::NoAi => e.no_ai,
             Item::AgentControl => e.agent_control,
             Item::DiscordPresence => e.discord_presence,
+            Item::DiscordOverlay => e.discord_overlay_mode,
             _ => return None,
         })
     }
@@ -551,6 +565,7 @@ impl Item {
             Item::NoAi => e.no_ai = !e.no_ai,
             Item::AgentControl => e.agent_control = !e.agent_control,
             Item::DiscordPresence => e.discord_presence = !e.discord_presence,
+            Item::DiscordOverlay => e.discord_overlay_mode = !e.discord_overlay_mode,
             Item::SortKey => {}
         }
     }
@@ -603,6 +618,9 @@ mod tests {
         e.sort = true;
         e.sort_key = "key.keyboard.r".into();
         e.discord_presence = false;
+        assert_eq!(Item::DiscordOverlay.switch(&e), Some(false));
+        Item::DiscordOverlay.cycle(&mut e, false);
+        assert_eq!(Item::DiscordOverlay.switch(&e), Some(true));
         assert_eq!(Extras::parse(&e.serialize()), e);
     }
 

@@ -167,6 +167,8 @@ impl Wanted {
 struct Shared {
     wanted: Wanted,
     details: PresenceDetails,
+    /// A detail change too soon to publish is waiting for the next due one.
+    pending: bool,
     stop: bool,
     stopped: bool,
 }
@@ -193,6 +195,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
         launcher_profile: None,
         launcher_quick_server: None,
     },
+    pending: false,
     stop: false,
     stopped: false,
 });
@@ -218,10 +221,16 @@ pub fn use_platform(sink: Sink) {
     }
     // Nothing has been published yet, so the first status the game reports must reach the
     // platform even when it is the one a fresh session starts in.
-    lock().wanted = Wanted {
+    let mut shared = lock();
+    shared.wanted = Wanted {
         status: Status::Off,
         since: None,
     };
+    shared.pending = false;
+    drop(shared);
+    *LAST_PLATFORM_PUBLISH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Whether cards go through the platform's transport.
@@ -266,6 +275,13 @@ pub fn set(status: Status) {
 
 /// Updates Rich Presence with rich world/replay/launcher context. Only emits an
 /// IPC or platform update when either `status` or `details` changes.
+///
+/// A card that only changes in a field the card cannot show (the biome the player walked into,
+/// how many hearts are left) is coalesced: the platform is handed a whole JSON card over a
+/// binder, so publishing one per frame keeps the render thread and Discord's service busy and
+/// makes the game stutter while the Discord app is open. Changes that matter (a new world, a
+/// dimension, a menu, play mode) still go at once; the rest ride along with
+/// [`PLATFORM_INTERVAL`] at most.
 pub fn set_detailed(status: Status, details: PresenceDetails) {
     if let Some(sink) = SINK.get() {
         // The platform publishes a whole card per change; the desktop thread wakes instead.
@@ -273,17 +289,25 @@ pub fn set_detailed(status: Status, details: PresenceDetails) {
             let mut shared = lock();
             let status_changed = shared.wanted.update(status, unix_now());
             let details_changed = shared.details != details;
-            if !status_changed && !details_changed {
+            // The first card of a session goes at once, and so does a change of what the player
+            // is doing: only a detail the card cannot show (a walk into another biome, a lost
+            // heart) is coalesced, and stays pending until it is due.
+            let immediate = !card_ready() || status_changed;
+            let due = last_platform_publish().is_none_or(|at| at.elapsed() >= PLATFORM_INTERVAL);
+            if !status_changed && !details_changed && !(shared.pending && due) {
                 return;
             }
             shared.details = details;
+            if !immediate && !due {
+                shared.pending = true;
+                return;
+            }
+            shared.pending = false;
             (shared.wanted, shared.details.clone())
         };
-        let session = SESSION.get().copied().unwrap_or(0);
-        match platform_activity_with_details(wanted.status, wanted.since, session, &details) {
-            Some(card) => (sink.publish)(&card.to_string()),
-            None => (sink.clear)(),
-        }
+        stamp_platform_publish();
+        let card = platform_card(wanted, &details);
+        publish_card(sink, card);
         return;
     }
     let Some(thread) = THREAD.get() else {
@@ -299,10 +323,49 @@ pub fn set_detailed(status: Status, details: PresenceDetails) {
     }
 }
 
+/// How often a card may be rebuilt for a detail-only change (a new biome, a lost half-heart).
+/// Discord's own update limit is far slower (5 updates per 20 s); this only exists so the
+/// binder is not fed a card per frame while Discord is in the foreground on a phone.
+const PLATFORM_INTERVAL: Duration = Duration::from_secs(4);
+
+static LAST_PLATFORM_PUBLISH: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn last_platform_publish() -> Option<Instant> {
+    *LAST_PLATFORM_PUBLISH.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn stamp_platform_publish() {
+    *LAST_PLATFORM_PUBLISH.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+/// Whether the platform already shows one of this session's cards.
+fn card_ready() -> bool {
+    last_platform_publish().is_some()
+}
+
+fn platform_card(wanted: Wanted, details: &PresenceDetails) -> Option<String> {
+    let session = SESSION.get().copied().unwrap_or(0);
+    platform_activity_with_details(wanted.status, wanted.since, session, details)
+        .map(|card| card.to_string())
+}
+
+fn publish_card(sink: &Sink, card: Option<String>) {
+    match card {
+        Some(card) => (sink.publish)(card.as_str()),
+        None => (sink.clear)(),
+    }
+}
+
 /// On quit: clears the activity, waiting at most a moment for Discord.
 pub fn stop() {
     if let Some(sink) = SINK.get() {
-        lock().wanted.status = Status::Off;
+        let mut shared = lock();
+        shared.wanted.status = Status::Off;
+        shared.pending = false;
+        drop(shared);
+        *LAST_PLATFORM_PUBLISH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         (sink.clear)();
         return;
     }

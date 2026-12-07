@@ -5057,6 +5057,33 @@ impl Renderer {
             blur.invalidate();
         }
     }
+    /// Hands back what can be rebuilt without losing the world: the caches kept for the next
+    /// window, menu or atlas patch. A phone calls this on `onLowMemory` and on backgrounding,
+    /// where holding on to them is what a low-memory kill (a crash while Discord is in front)
+    /// is made of. Nothing that is on screen is touched.
+    #[cfg(target_os = "android")]
+    pub fn release_memory(&mut self) {
+        // Pages no section holds any more, and the buffers kept warm for the next one: a live
+        // section's page is never taken (`trim` only frees what nothing uses).
+        self.arena.trim();
+        self.sorted_indices.trim();
+        self.arena.drop_spares();
+        self.sorted_indices.drop_spares();
+        // The caches below are made again on their next use, and while the window is away
+        // nothing asks for them: the blurred backdrop, the scaled world pass and its resolve,
+        // the post chain's targets.
+        self.menu_blur = None;
+        self.frame_scale = None;
+        self.post_effects = None;
+        // A screenshot's target only while no readback is pending: it is drawn again anyway.
+        if self.screenshot.is_none() {
+            self.readback.release();
+        }
+        // Copies staged since the last frame are dropped rather than kept alive.
+        self.section_copies = None;
+        self.section_copy_bytes = 0;
+        let _ = self.device.poll(wgpu::PollType::Poll);
+    }
     /// Whether `MenuBlur` holds a valid cached blurred backdrop for the current window and radius.
     pub fn has_cached_menu_blur(&self, radius: f32) -> bool {
         self.config.usage.contains(wgpu::TextureUsages::COPY_SRC)
@@ -6012,6 +6039,11 @@ impl Renderer {
             .as_ref()
             .and_then(|(_, p)| p.as_ref())
             .is_some_and(pack_post::PackPost::has_any_pass)
+    }
+    /// Whether a shader pack of either kind is loaded, `shaders/` or one of Horizon's own
+    /// (a lost device is blamed on whatever was drawing when it went).
+    pub fn has_any_shader_pack(&self) -> bool {
+        self.pack_post.is_some() || self.native.is_some()
     }
     /// Drops the running shader pack, of either kind.
     pub fn drop_shader_packs(&mut self) {

@@ -526,6 +526,7 @@ pub(super) enum Action {
     ToggleShaderCompatibility,
     ToggleShaderPackGuard,
     ToggleDiscordPresence,
+    ToggleDiscordOverlay,
     CloseDiagnosticsSummary,
     CloseLastRun,
     OpenReportsFolder,
@@ -8630,7 +8631,7 @@ impl Launcher {
             }
             SettingsCategory::Launcher => {
                 let c = &self.catalog.config;
-                let count = 14;
+                let count = 15;
                 let extra_ime = if ime_top_dp.is_some() { 180.0 } else { 0.0 };
                 let max_scroll =
                     (count as f32 * step_y + extra_ime - (list_bottom - list_top)).max(0.0);
@@ -8667,7 +8668,7 @@ impl Launcher {
                 let game_anim_off = c.disable_game_animations || touch_cfg.disable_game_animations;
                 let gesture_on = c.gesture_controls || touch_cfg.gesture_controls;
 
-                let rows: [(&str, &str, SettingControl<'_>); 15] = [
+                let rows: [(&str, &str, SettingControl<'_>); 16] = [
                     (
                         "Launcher UI scale (Phone DPI)",
                         "Adapts launcher cards, text and buttons to your screen DPI",
@@ -8713,6 +8714,14 @@ impl Launcher {
                         SettingControl::Toggle(
                             opts.extras.discord_presence,
                             Action::ToggleDiscordPresence,
+                        ),
+                    ),
+                    (
+                        "Play with Discord on top",
+                        "For voice chat and Discord's overlay: turns down what steals the most frames (animated textures, backdrop blur, view bobbing, a long render distance) and keeps them down while this is on",
+                        SettingControl::Toggle(
+                            c.discord_overlay_mode,
+                            Action::ToggleDiscordOverlay,
                         ),
                     ),
                     (
@@ -12269,6 +12278,22 @@ impl Launcher {
                 }
                 .into();
             }
+            Some(Action::ToggleDiscordOverlay) => {
+                let on = !self.catalog.config.discord_overlay_mode;
+                self.catalog.config.discord_overlay_mode = on;
+                self.mark_config_dirty();
+                self.apply_experimental_in_memory();
+                self.modify_touch_settings(|t| {
+                    t.overlay_show_in_gameplay = true;
+                    t.overlay_hide_in_menus = false;
+                });
+                self.catalog.status = if on {
+                    "Discord overlay mode: the game is set up for headroom while Discord draws on top (animated textures, blur, bobbing and a long render distance off; touch controls kept on screen). Change them in Options while playing if you want them back."
+                } else {
+                    "Discord overlay mode is off: the game keeps its own graphics settings."
+                }
+                .into();
+            }
             Some(Action::ToggleDiscordPresence) => {
                 let mut next = false;
                 self.modify_game_settings(|s| {
@@ -13373,6 +13398,16 @@ impl Launcher {
                 settings.chunk_fade = 1.0;
                 settings.view_bobbing = true;
             }
+            // Discord drawing on top of the game: the same headroom as the next launch
+            // (`Config::apply_experimental_to_game`), applied now so the switch acts at once.
+            if cfg.discord_overlay_mode {
+                settings.horizon.animated_textures = false;
+                settings.menu_blur = 0;
+                settings.view_bobbing = false;
+                settings.render_distance = settings.render_distance.min(12);
+                settings.simulation_distance = settings.simulation_distance.min(8);
+                settings.horizon.entity_culling = true;
+            }
             if cfg.super_perf_mode {
                 settings.render_distance = settings.render_distance.min(8);
                 settings.simulation_distance = settings.simulation_distance.min(6);
@@ -13410,6 +13445,8 @@ impl Launcher {
             settings.horizon.shader_pack_guard = cfg.shader_pack_guard;
             settings.horizon.cave_culling = true;
             settings.horizon.entity_culling = true;
+            // The game's frame limiter sleeps instead of spinning (`game/options.rs::limit_frame`).
+            settings.horizon.pacing = horizon_client::graphics::Pacing::Efficient;
             if !(cfg.render_scale.percent() == 100 && settings.horizon.resolution_scale > 100) {
                 settings.horizon.resolution_scale = cfg.render_scale.percent().clamp(25, 100);
             }

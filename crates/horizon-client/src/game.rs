@@ -2288,6 +2288,11 @@ struct Game<'a> {
     was_playing: bool,
     /// Minecraft.pause: a single-player screen that pauses the game is open.
     pause: bool,
+    /// What Discord's card was last built from (`game/discord.rs`): rebuilt only when it may
+    /// have changed, not on every frame.
+    discord_presence_state: std::cell::RefCell<discord::DiscordPresenceState>,
+    /// Whether "Play with Discord on top" was on at the last frame, so going on applies it once.
+    discord_overlay_applied: bool,
     debug: bool,
     screen: Screen,
     window: Option<Arc<Window>>,
@@ -13907,6 +13912,32 @@ impl Game<'_> {
         );
         self.apply_ui_settings();
     }
+    /// "Play with Discord on top": on the frame the switch goes on, turn down the extras that
+    /// cost the most frame time while Discord's own overlay draws over the game. Nothing is
+    /// changed when it goes off: the player's own choices stay.
+    fn apply_discord_overlay(&mut self) {
+        let on = self.settings.extras.discord_overlay_mode;
+        if on == self.discord_overlay_applied {
+            return;
+        }
+        self.discord_overlay_applied = on;
+        if !on {
+            return;
+        }
+        let s = &mut self.settings;
+        s.horizon.animated_textures = false;
+        s.menu_blur = 0;
+        s.view_bobbing = false;
+        s.render_distance = s.render_distance.min(12);
+        s.simulation_distance = s.simulation_distance.min(8);
+        s.horizon.entity_culling = true;
+        // The options screen owns these two and only accepts its own range.
+        s.render_distance = s
+            .render_distance
+            .clamp(2, horizon_client::options_file::MAX_RENDER_DISTANCE);
+        s.simulation_distance = s.simulation_distance.clamp(5, 32);
+        self.apply_settings();
+    }
     /// `LevelExtractor.allChanged`: every loaded section is rebuilt.
     fn all_sections_changed(&mut self) {
         for &(x, z) in self.world.chunks.keys() {
@@ -15645,12 +15676,17 @@ impl Game<'_> {
             self.pad.touch.in_inventory =
                 matches!(self.screen, Screen::Inventory | Screen::Creative);
             let waiting_for_key = self.screen == Screen::Options && self.options_waiting_for_key();
-            let show_controls = (!in_menu
-                || self.pad.touch.settings.overlay_show_controls_in_menus
-                || self.pad.touch.has_menu_visible_custom()
-                // A button the player can still see in a GUI needs the HUD layer drawn
-                // on top of that GUI instead of vanishing with it.
-                || self.pad.touch.has_menu_visible_controls())
+            // A settings page owns the whole screen: its plate and its list take the touches,
+            // so the gameplay controls drawn over them read as part of the page and swallow
+            // taps meant for its rows. Only the floating menu stays, as the way back out.
+            let on_settings_screen = matches!(self.screen, Screen::Options | Screen::Mod);
+            let show_controls = (!in_menu || !on_settings_screen)
+                && (!in_menu
+                    || self.pad.touch.settings.overlay_show_controls_in_menus
+                    || self.pad.touch.has_menu_visible_custom()
+                    // A button the player can still see in a GUI needs the HUD layer drawn
+                    // on top of that GUI instead of vanishing with it.
+                    || self.pad.touch.has_menu_visible_controls())
                 && !waiting_for_key
                 && (!self.ui.hide_gui || in_menu)
                 && self.replay.is_none();
@@ -16905,6 +16941,23 @@ impl ApplicationHandler for Game<'_> {
         }
         if let Some(renderer) = &mut self.renderer {
             renderer.suspend_surface();
+            // Behind another app (Discord in the foreground) the process is a kill candidate:
+            // hand back every cache that is rebuilt on return, so being backgrounded is not
+            // what ends the session with a low-memory kill.
+            renderer.release_memory();
+        }
+    }
+    /// `onLowMemory`: Android is short of memory. Give back everything the renderer can
+    /// remake, so the game survives instead of being killed while another app is in front.
+    #[cfg(target_os = "android")]
+    fn memory_warning(&mut self, _event_loop: &ActiveEventLoop) {
+        log::info!("Android is low on memory: releasing rebuildable renderer caches");
+        crate::diagnostics::heartbeat("low_memory", || serde_json::json!({}));
+        self.dynamic_lights.shrink_to_fit();
+        self.entity_vertices.shrink_to_fit();
+        self.see_through_vertices.shrink_to_fit();
+        if let Some(renderer) = &mut self.renderer {
+            renderer.release_memory();
         }
     }
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -18224,6 +18277,8 @@ impl Game<'_> {
                     self.focused = focused;
                     self.focus_lost = (!focused).then(Instant::now);
                     #[cfg(target_os = "android")]
+                    crate::device_runtime::set_out_of_sight(!focused);
+                    #[cfg(target_os = "android")]
                     if focused && (self.captured || self.title.is_none()) && crate::keyboard_mouse_input() {
                         self.os_mouse_captured = crate::platform::capture_mouse(true);
                         self.mouse.set_ignore_first_move();
@@ -19216,6 +19271,7 @@ impl Game<'_> {
                     self.heal_hold_latches();
                     // For the "I'm playing" ping: an atomic, sent on when it changes.
                     horizon_client::heartbeat::set_lan(self.is_published());
+                    self.apply_discord_overlay();
                     self.update_discord_presence();
                     let clock_elapsed = if let Some(r) = self.replay.as_ref() {
                         if r.playing || r.path_playing {
@@ -19429,6 +19485,18 @@ impl Game<'_> {
         // open, after the key's own effects (`KeyboardHandler.charTyped`).
         self.screen_chars_typed(typed.as_deref());
         if let Err(e) = result {
+            // A shader pack that took the device down costs the pack, not the session:
+            // drop every pack, take the engine's own pipelines, and let this frame be drawn
+            // again without them. On a device that is gone for real the next frame fails
+            // too, and that error ends the run as any other would.
+            if self
+                .renderer
+                .as_ref()
+                .is_some_and(horizon_client::gfx::Renderer::device_lost)
+                && self.recover_lost_device_for_shader_pack()
+            {
+                return;
+            }
             // A frame that failed (a lost device, a surface that would not come back)
             // ended the run: the launcher keeps the shader-launch marker, so a pack still
             // inside its first frames is blamed as it is for a process death.
@@ -19722,6 +19790,8 @@ impl<'a> Game<'a> {
             toggles: Default::default(),
             was_playing: false,
             pause: false,
+            discord_presence_state: Default::default(),
+            discord_overlay_applied: false,
             debug: false,
             screen: Screen::Playing,
             window: None,
@@ -22494,6 +22564,18 @@ impl ApplicationHandler for App {
         match self {
             App::Loading(loading) => loading.resumed(event_loop),
             App::Ready(game) => game.resumed(event_loop),
+        }
+    }
+    #[cfg(target_os = "android")]
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+        match self {
+            // Nothing is on screen yet: the loading renderer is remade by `resumed` anyway.
+            App::Loading(loading) => {
+                if let Some(renderer) = &mut loading.renderer {
+                    renderer.release_memory();
+                }
+            }
+            App::Ready(game) => game.memory_warning(event_loop),
         }
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {

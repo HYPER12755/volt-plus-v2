@@ -503,6 +503,9 @@ impl Rect {
 
 #[derive(Clone, Copy, Debug)]
 struct LayoutGeometry {
+    /// Where a row's control starts, and how wide it is.
+    track_x: f32,
+    track_w: f32,
     side_x: f32,
     side_w: f32,
     brand_y: f32,
@@ -533,11 +536,17 @@ enum LaidRow {
     },
 }
 
-pub(crate) const GROUP_HEIGHT: f32 = 17.0;
-pub(crate) const ROW_HEIGHT: f32 = 20.0;
-pub(crate) const ROW_STRIDE: f32 = 22.0;
+pub(crate) const GROUP_HEIGHT: f32 = crate::settings_shell::GROUP_ROW;
+/// A row's height, and where its control starts and how wide it is.
+pub(crate) const ROW: f32 = crate::settings_shell::ROW;
+pub(crate) const ROW_HEIGHT: f32 = crate::settings_shell::ROW;
+pub(crate) const ROW_STRIDE: f32 = crate::settings_shell::ROW;
+const GROUP_GAP: f32 = crate::settings_shell::GROUP_GAP;
 
 pub struct VoltVideoUi {
+    /// Everything that moves on the screen: its slide in, the page cross-fade, the page list's
+    /// lit plate, the list's eased scroll (`settings_shell::Motion`).
+    pub motion: crate::settings_shell::Motion,
     pub tab: VoltTab,
     pub scroll: ui::Scroll,
     pub dragging: Option<Item>,
@@ -563,6 +572,7 @@ impl Default for VoltVideoUi {
     fn default() -> Self {
         let now = Instant::now();
         Self {
+            motion: crate::settings_shell::Motion::default(),
             tab: VoltTab::General,
             scroll: ui::Scroll::default(),
             dragging: None,
@@ -598,6 +608,7 @@ impl VoltVideoUi {
         self.tab_dir = 1.0;
         self.inspected_changed_at = now;
         self.last_draw = None;
+        self.motion = crate::settings_shell::Motion::default();
         self.visual_scroll = None;
         self.visual_tab_y = None;
         self.done_hover = 0.0;
@@ -627,6 +638,9 @@ impl VoltVideoUi {
             self.tab_changed_at = Instant::now();
             self.scroll.amount = 0.0;
             self.visual_scroll = Some(0.0);
+            // The shell cross-fades the list and glides the page list's lit plate there.
+            self.motion.page_changed();
+            self.motion.jump_scroll(0.0);
             self.dragging = None;
             self.inspected = None;
             self.inspected_changed_at = Instant::now();
@@ -634,91 +648,50 @@ impl VoltVideoUi {
     }
 
     fn geometry(w: f32, h: f32) -> LayoutGeometry {
-        let pad_x = if w < 380.0 { 8.0 } else { 12.0 };
-        let pad_top = 8.0;
-        let pad_bottom = 8.0;
-        let side_w = (w * 0.23).clamp(84.0, 118.0);
-        let side_x = pad_x;
-        let brand_y = pad_top;
-
-        let search_box = Rect {
-            x: side_x,
-            y: pad_top + 28.0,
-            w: side_w,
-            h: 16.0,
-        };
-
-        let tabs_top = search_box.y + search_box.h + 6.0;
-        let tab_h = 16.0;
-        let tab_stride = 18.0;
+        // Input follows what the shell draws (`settings_shell::Columns`): the side column, the
+        // page list down it, Done at its foot, the plate and the strip on the right. Hit tests and
+        // drawn rects must agree, so both read the one layout.
+        use crate::settings_shell as shell;
+        let cols = shell::Columns::of(w, h, VoltTab::ALL.len());
         let tabs = std::array::from_fn(|i| {
-            (
-                VoltTab::ALL[i],
-                Rect {
-                    x: side_x,
-                    y: tabs_top + i as f32 * tab_stride,
-                    w: side_w,
-                    h: tab_h,
-                },
-            )
+            let r = cols.page_rect(i);
+            (VoltTab::ALL[i], Rect { x: r[0], y: r[1], w: r[2], h: r[3] })
         });
-
-        let done_h = 20.0;
-        let done_btn = Rect {
-            x: side_x,
-            y: (h - pad_bottom - done_h).max(tabs_top + 5.0 * tab_stride + 4.0),
-            w: side_w,
-            h: done_h,
-        };
-
-        let main_x = side_x + side_w + 10.0;
-        let main_w = (w - main_x - pad_x).max(120.0);
-
-        let header_bar = Rect {
-            x: main_x,
-            y: pad_top,
-            w: main_w,
-            h: 18.0,
-        };
-
-        let foot_h = if h < 220.0 { 34.0 } else { 38.0 };
-        let footer_card = Rect {
-            x: main_x,
-            y: (h - pad_bottom - foot_h).max(header_bar.y + header_bar.h + 48.0),
-            w: main_w,
-            h: foot_h,
-        };
-
-        let list_y = header_bar.y + header_bar.h + 4.0;
-        let list_bottom = (footer_card.y - 4.0).max(list_y + 24.0);
+        let [dx, dy, dw, dh] = cols.done;
+        let [sx, sy, sw, sh] = cols.search;
         let list_panel = Rect {
-            x: main_x,
-            y: list_y,
-            w: main_w,
-            h: list_bottom - list_y,
+            x: cols.list_x,
+            y: cols.top,
+            w: cols.list_w,
+            h: cols.bottom - cols.top,
         };
-        let list_clip = Rect {
-            x: list_panel.x + 1.0,
-            y: list_panel.y + 1.0,
-            w: (list_panel.w - 2.0).max(1.0),
-            h: (list_panel.h - 2.0).max(1.0),
+        let header_bar = Rect {
+            x: cols.plate[0],
+            y: cols.plate[1],
+            w: cols.plate[2],
+            h: 30.0,
         };
-        let scrollbar_x = list_panel.x + list_panel.w - 6.0;
-
         LayoutGeometry {
-            side_x,
-            side_w,
-            brand_y,
-            search_box,
+            track_x: cols.list_x + cols.list_w - 112.0,
+            track_w: 112.0,
+            side_x: cols.side_x,
+            side_w: shell::CONTROL_W,
+            brand_y: cols.side_y,
+            search_box: Rect { x: sx, y: sy, w: sw, h: sh },
             tabs,
-            done_btn,
-            main_x,
-            main_w,
+            done_btn: Rect { x: dx, y: dy, w: dw, h: dh },
+            main_x: cols.plate[0],
+            main_w: cols.plate[2],
             header_bar,
             list_panel,
-            list_clip,
-            scrollbar_x,
-            footer_card,
+            list_clip: list_panel,
+            scrollbar_x: cols.list_x + cols.list_w + 2.0,
+            footer_card: Rect {
+                x: cols.dock[0],
+                y: cols.dock[1],
+                w: cols.dock[2],
+                h: cols.dock[3],
+            },
         }
     }
 
@@ -773,17 +746,17 @@ impl VoltVideoUi {
         scroll_amount: f32,
     ) -> (String, Vec<LaidRow>, f32) {
         let (title, entries) = self.filtered_rows(s, query);
-        let row_x = geom.list_panel.x + 4.0;
-        let row_w = (geom.list_panel.w - 12.0).max(80.0);
-        let ctrl_w = (row_w * 0.44).clamp(88.0, 152.0);
-        let ctrl_x = row_x + row_w - ctrl_w - 4.0;
+        // The shell's list: rows start at its top, the panel is already inset.
+        let row_x = geom.list_panel.x;
+        let row_w = geom.list_panel.w.max(80.0);
+        let (ctrl_x, ctrl_w) = (geom.track_x, geom.track_w);
 
         let mut rows = Vec::with_capacity(entries.len() + 6);
         let mut content_y = 4.0f32;
         for (header, entry) in entries {
             if let Some(h_text) = header {
                 if content_y > 6.0 {
-                    content_y += 4.0;
+                    content_y += GROUP_GAP;
                 }
                 rows.push(LaidRow::Header {
                     text: h_text,
@@ -813,10 +786,22 @@ impl VoltVideoUi {
                 is_slider,
                 is_action,
             });
-            content_y += ROW_STRIDE;
+            content_y += ROW;
         }
         let content_h = (content_y + 2.0).max(0.0);
         (title, rows, content_h)
+    }
+
+    /// `item`'s hover lit, eased toward `target` over `dt`: a row lights up instead of snapping.
+    fn smooth_hover(cache: &mut Vec<(Item, f32)>, item: Item, target: f32, dt: f32) -> f32 {
+        if let Some((_, v)) = cache.iter_mut().find(|(k, _)| *k == item) {
+            *v = crate::settings_shell::follow(*v, target, 18.0, dt);
+            *v
+        } else {
+            let init = if dt > 0.0 { target * 0.25 } else { target };
+            cache.push((item, init));
+            init
+        }
     }
 
     fn clamp_scroll(&mut self, geom: &LayoutGeometry, content_h: f32) {
@@ -857,6 +842,373 @@ impl VoltVideoUi {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// The screen drawn on the shared shell (`settings_shell`): the left column Starling's pages
+    /// have (mark, search, page list, Done), the plate with the open category's name and its
+    /// grouped list, the strip under it describing the hovered setting, and the page list's lit
+    /// plate gliding to the category just picked.
+    ///
+    /// Only drawing and the hit rects it records change here: `click`, `wheel` and `drag` keep
+    /// their geometry from `geometry()`, so every setting behaves exactly as before.
+    pub fn draw_shell(
+        &mut self,
+        s: &Settings,
+        batch: &mut HudBatch,
+        atlas: &HudAtlas,
+        cursor: (f32, f32),
+        in_world: bool,
+        search: &mut ui::EditBox,
+        _binding_key: Option<&'static str>,
+    ) {
+        use crate::settings_shell as shell;
+
+        let (w, h) = (batch.width, batch.height);
+        let now = Instant::now();
+        let dt = self
+            .last_draw
+            .replace(now)
+            .map_or(0.0, |prev| now.saturating_duration_since(prev).as_secs_f32().clamp(0.0, 0.05));
+
+        let geom = Self::geometry(w, h);
+        let cols = shell::Columns::of(w, h, VoltTab::ALL.len());
+
+        // Rows lay out from the list's top; the shell moves them by the eased scroll, so the
+        // geometry's own scroll is zero here.
+        let (_, _, content_h) = self.build_list_rows(s, &geom, &search.value, 0.0);
+        let lit_target = cols.pages_top + self.tab.index() as f32 * shell::PAGE_STEP;
+        self.motion.step(dt, lit_target, self.scroll.amount);
+        let alpha = self.motion.alpha();
+        let dx = self.motion.slide_x();
+        let page_alpha = alpha * (0.25 + 0.75 * self.motion.page);
+
+        let scroll = if self.scroll.held() {
+            self.motion.jump_scroll(self.scroll.amount);
+            self.scroll.amount
+        } else {
+            self.motion.scroll
+        };
+        let (header_title, rows, _) = self.build_list_rows(s, &geom, &search.value, 0.0);
+
+        shell::backdrop(batch, atlas, in_world, alpha);
+        shell::panels(batch, atlas, &cols, alpha);
+        shell::mark(batch, atlas, &cols, "Graphics", dx, alpha);
+        shell::plate(batch, atlas, &cols, &header_title, alpha);
+        shell::search_field(
+            search,
+            batch,
+            atlas,
+            &cols,
+            cursor,
+            self.focus == Some(VoltFocus::Search),
+            dx,
+            alpha,
+        );
+
+        // The category list, its lit plate gliding between categories.
+        let searching = !search.value.trim().is_empty();
+        for (i, tab) in VoltTab::ALL.iter().enumerate() {
+            let rect = cols.page_rect(i);
+            let place_y = cols.pages_top + i as f32 * shell::PAGE_STEP;
+            let lit = (1.0 - ((self.motion.lit_y - place_y) / shell::PAGE_STEP).abs()).clamp(0.0, 1.0);
+            shell::page_tab(
+                batch,
+                atlas,
+                rect,
+                tab.label(),
+                (true, !searching && *tab == self.tab, self.focus == Some(VoltFocus::Tab(*tab))),
+                cursor,
+                dx,
+                alpha,
+                lit,
+            );
+            if *tab == self.tab {
+                crate::widgets::record(tab.label(), rect, true);
+            }
+        }
+
+        // The list: each group's name over a panel of its rows, a rule between two settings.
+        let list_verts = batch.vertices.len();
+        let target_mark = crate::widgets::targets_mark();
+        let in_list = cursor.1 >= cols.top && cursor.1 < cols.bottom;
+        let mut spans: Vec<(f32, f32)> = Vec::new();
+        let mut run: Option<f32> = None;
+        let mut y = cols.top - scroll + 4.0;
+        let mut placed: Vec<Option<f32>> = Vec::new();
+        for row in &rows {
+            match row {
+                LaidRow::Header { .. } => {
+                    if let Some(start) = run.take() {
+                        spans.push((start, y - shell::GROUP_GAP / 2.0));
+                    }
+                    placed.push(Some(y));
+                    y += shell::GROUP_ROW;
+                }
+                LaidRow::Entry { rect, .. } => {
+                    if run.is_none() {
+                        run = Some(y);
+                    }
+                    placed.push(Some(y));
+                    let _ = rect;
+                    y += shell::ROW;
+                }
+            }
+        }
+        if let Some(start) = run.take() {
+            spans.push((start, y));
+        }
+        for (top, bottom) in &spans {
+            if *bottom > cols.top && *top < cols.bottom {
+                shell::group_panel(batch, atlas, &cols, *top, bottom - top, page_alpha);
+            }
+        }
+
+        let mut described: Option<VideoEntry> = None;
+        let mut first: Option<VideoEntry> = None;
+        let mut previous_header = false;
+        for (i, row) in rows.iter().enumerate() {
+            let Some(ry) = placed.get(i).copied().flatten() else {
+                continue;
+            };
+            match row {
+                LaidRow::Header { text, .. } => {
+                    if ry + shell::GROUP_ROW > cols.top && ry < cols.bottom {
+                        batch.text_styled(
+                            atlas,
+                            &Text::literal(text.clone()),
+                            cols.list_x + 2.0,
+                            ry + 3.0,
+                            shell::with_alpha(crate::graphics_style::STYLE.header_color, page_alpha),
+                            true,
+                        );
+                    }
+                    previous_header = true;
+                }
+                LaidRow::Entry {
+                    entry,
+                    rect: _,
+                    ctrl,
+                    is_slider,
+                    is_action,
+                } => {
+                    let visible = ry + shell::ROW >= cols.top && ry <= cols.bottom;
+                    if first.is_none() {
+                        first = Some(*entry);
+                    }
+                    if visible && !previous_header {
+                        crate::graphics_style::fill(
+                            batch,
+                            atlas,
+                            [cols.list_x + 8.0, ry, cols.list_w - 16.0, 1.0],
+                            shell::with_alpha(crate::hud::rgba(255, 255, 255, 26), page_alpha),
+                        );
+                    }
+                    previous_header = false;
+                    if !visible {
+                        continue;
+                    }
+                    let row_rect = [cols.list_x, ry, cols.list_w, shell::ROW];
+                    let blocked = item_blocked(entry.item, s);
+                    let live = blocked.is_none();
+                    let hovered = in_list && crate::ui::hovered(cursor, row_rect[0], row_rect[1], row_rect[2], row_rect[3]);
+                    let focused = self.focus == Some(VoltFocus::Item(entry.item));
+                    let selected = self.inspected == Some(entry.item);
+                    let hv = Self::smooth_hover(
+                        &mut self.row_hover,
+                        entry.item,
+                        if hovered || focused || selected { 1.0 } else { 0.0 },
+                        dt,
+                    );
+                    if hv > 0.01 {
+                        crate::graphics_style::fill(
+                            batch,
+                            atlas,
+                            [row_rect[0] + 2.0, ry + 1.0, row_rect[2] - 4.0, shell::ROW - 2.0],
+                            shell::with_alpha(crate::hud::rgba(255, 255, 255, 34), page_alpha * hv),
+                        );
+                    }
+                    if hovered {
+                        described = Some(*entry);
+                    }
+                    let (captions, mut values) = split_caption_and_value(entry.item, s, false);
+                    if let Some(why) = blocked {
+                        values = why.to_owned();
+                    }
+                    let (tx, tw) = cols.track();
+                    let ctrl_rect = [tx, ry + 2.0, tw, 16.0];
+                    let _ = ctrl;
+                    let color = shell::with_alpha(
+                        if live {
+                            crate::graphics_style::STYLE.title_color
+                        } else {
+                            crate::graphics_style::STYLE.description_color
+                        },
+                        page_alpha,
+                    );
+                    let value_w = atlas.font.width(&values);
+                    if *is_action {
+                        crate::graphics_style::fill(
+                            batch,
+                            atlas,
+                            ctrl_rect,
+                            shell::with_alpha(crate::hud::rgba(24, 23, 34, 210), page_alpha),
+                        );
+                        crate::ui::centered_text(
+                            batch,
+                            atlas,
+                            &Text::literal(values.clone()),
+                            tx + 2.0,
+                            ry + 6.0,
+                            tw - 4.0,
+                            color,
+                        );
+                    } else if *is_slider {
+                        let position = entry.item.slider(s).unwrap_or(0.0);
+                        let active = hovered || focused;
+                        if active {
+                            crate::graphics_style::fill(
+                                batch,
+                                atlas,
+                                ctrl_rect,
+                                shell::with_alpha(crate::hud::rgba(46, 43, 66, 238), page_alpha),
+                            );
+                            crate::graphics_style::fill(
+                                batch,
+                                atlas,
+                                [tx + 4.0, ry + 14.0, tw - 8.0, 2.0],
+                                shell::with_alpha(crate::hud::rgba(255, 255, 255, 58), page_alpha),
+                            );
+                            crate::graphics_style::fill(
+                                batch,
+                                atlas,
+                                [tx + 4.0, ry + 14.0, ((tw - 8.0) * position.clamp(0.0, 1.0)).floor(), 2.0],
+                                shell::with_alpha(crate::graphics_style::STYLE.header_color, page_alpha),
+                            );
+                            batch.text_styled(atlas, &Text::literal(values.clone()), tx + 5.0, ry + 5.0, color, true);
+                        } else {
+                            batch.text_styled(atlas, &Text::literal(values.clone()), tx + tw - value_w, ry + 6.0, color, true);
+                        }
+                        crate::widgets::target_as(row_rect, crate::widgets::Kind::Slider {
+                            value: position,
+                            track: [tx + 5.0, tw - 10.0],
+                        });
+                    } else {
+                        let chip_w = (value_w + 26.0).clamp(48.0, tw);
+                        let chip_x = tx + tw - chip_w;
+                        let shown_value = shell::fit_end(atlas, &values, (chip_w - 20.0).max(8.0));
+                        crate::graphics_style::fill(
+                            batch,
+                            atlas,
+                            [chip_x, ry + 2.0, chip_w, 16.0],
+                            shell::with_alpha(crate::hud::rgba(24, 23, 34, 210), page_alpha),
+                        );
+                        // Under the pointer the chip's own edge lights up; no second ring on it.
+                        if hovered || focused {
+                            crate::graphics_style::ring(
+                                batch,
+                                atlas,
+                                [chip_x, ry + 2.0, chip_w, 16.0],
+                                shell::with_alpha(crate::graphics_style::STYLE.header_color, page_alpha),
+                            );
+                        }
+                        let arrow = shell::with_alpha(crate::graphics_style::STYLE.description_color, page_alpha);
+                        batch.text_styled(
+                            atlas,
+                            &Text::literal("<"),
+                            chip_x + 5.0,
+                            ry + 6.0,
+                            arrow,
+                            false,
+                        );
+                        let gt = atlas.font.width(">");
+                        batch.text_styled(
+                            atlas,
+                            &Text::literal(">"),
+                            chip_x + chip_w - gt - 5.0,
+                            ry + 6.0,
+                            arrow,
+                            false,
+                        );
+                        crate::ui::centered_text(
+                            batch,
+                            atlas,
+                            &Text::literal(shown_value),
+                            chip_x + 10.0,
+                            ry + 6.0,
+                            (chip_w - 20.0).max(8.0),
+                            color,
+                        );
+                        crate::widgets::target_as(row_rect, crate::widgets::Kind::Button);
+                    }
+                    let name_max = (tx - (cols.list_x + shell::INSET) - 6.0).max(24.0);
+                    let shown = shell::fit(atlas, &captions, name_max);
+                    batch.text_styled(
+                        atlas,
+                        &Text::literal(shown),
+                        cols.list_x + shell::INSET,
+                        ry + ((shell::ROW - 8.0) / 2.0).floor(),
+                        color,
+                        true,
+                    );
+                    crate::widgets::record_as(&captions, row_rect, live, crate::widgets::Kind::Button);
+                    crate::widgets::widget_cursor(hovered && live, live);
+                }
+            }
+        }
+        if rows.is_empty() {
+            batch.text_styled(
+                atlas,
+                &Text::literal(lang::get("No settings match.")),
+                cols.list_x + 2.0,
+                cols.top + 4.0,
+                shell::with_alpha(crate::graphics_style::STYLE.description_color, page_alpha),
+                true,
+            );
+        }
+        batch.clip_since(
+            list_verts,
+            cols.list_x,
+            cols.top,
+            cols.list_x + cols.list_w,
+            cols.bottom,
+        );
+        crate::widgets::clip_targets(target_mark, cols.top, cols.bottom);
+        shell::scroller(batch, atlas, &cols, content_h, scroll, alpha);
+
+        // The strip: the hovered or focused setting, else the first the page shows.
+        let described = described
+            .or_else(|| {
+                self.inspected.and_then(|wanted| {
+                    tab_rows(self.tab)
+                        .into_iter()
+                        .find_map(|r| match r {
+                            VideoRow::Entry(e) if e.item == wanted => Some(e),
+                            _ => None,
+                        })
+                })
+            })
+            .or(first);
+        if let Some(entry) = described {
+            shell::dock(
+                batch,
+                atlas,
+                &cols,
+                &split_caption_and_value(entry.item, s, false).0,
+                entry.text,
+                Some(entry.cost),
+                alpha,
+            );
+        }
+
+        for (rect, label, primary) in shell::foot(&cols, false, false, alpha) {
+            let hover = crate::ui::hovered(cursor, rect[0], rect[1], rect[2], rect[3]);
+            let focused = label == "Done" && self.focus == Some(VoltFocus::Done);
+            shell::foot_button(batch, atlas, rect, label, (hover || focused, true, primary), alpha);
+            if label == "Done" {
+                crate::widgets::record(&Text::tr("gui.done", &[]).plain(), rect, true);
+                crate::widgets::target_as(rect, crate::widgets::Kind::Button);
+            }
+        }
+    }
+
     pub fn draw(
         &mut self,
         s: &Settings,

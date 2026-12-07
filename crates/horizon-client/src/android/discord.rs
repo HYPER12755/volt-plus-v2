@@ -47,13 +47,17 @@ pub fn install(automated: bool) {
 
 /// One card, as the game built it. Discord's card needs the activity, the app id is the Java
 /// side's business, and the binder call is left to the main looper there.
+///
+/// The Java side coalesces: a card identical to the one Discord already shows is dropped, and
+/// two cards in the same looper turn cost one binder round trip. This runs on the render
+/// thread, so the cheaper it is the fewer stutters the game has while Discord is open.
 fn publish(card: &str) {
     if crate::platform::with_context(|env, activity| {
         let class = crate::platform::app_class(env, activity, CLASS_NAME)?;
         let text = JObject::from(env.new_string(card)?);
         env.call_static_method(
             class,
-            "publish",
+            "publishLatest",
             "(Landroid/content/Context;Ljava/lang/String;)V",
             &[JValue::Object(activity), JValue::Object(&text)],
         )?;

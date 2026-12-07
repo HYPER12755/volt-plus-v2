@@ -1609,7 +1609,15 @@ fn build_pass(
         } else if let Some(&buffer) = p.buffers.get(l) {
             let format = formats[buffer as usize];
             let mut state = target(format);
-            if let (Some(t), Some(b)) = (&mut state, p.blend)
+            // A per-buffer override wins over the program-wide `blend.*` (Starling's
+            // `buffer_blends`); `Some(None)` (`= off`) turns this buffer's blending off.
+            let blend = p
+                .buffer_blends
+                .iter()
+                .find(|(b, _)| *b == buffer)
+                .map(|&(_, blend)| blend)
+                .unwrap_or(p.blend);
+            if let (Some(t), Some(b)) = (&mut state, blend)
                 && format
                     .guaranteed_format_features(features)
                     .flags

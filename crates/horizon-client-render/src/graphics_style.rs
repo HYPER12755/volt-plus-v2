@@ -42,6 +42,8 @@ pub struct Style {
     pub header_height: f32,
     /// Top and bottom bands holding the title and the buttons.
     pub band: f32,
+    /// The search field's height.
+    pub search_height: f32,
     pub title_color: u32,
     pub header_color: u32,
     pub description_color: u32,
@@ -61,6 +63,7 @@ pub const STYLE: Style = Style {
     row_height: 25.0,
     header_height: 16.0,
     band: 33.0,
+    search_height: 16.0,
     title_color: u32::MAX,
     // Volt Plus: lighter Volt Graphics violet section headings & muted text.
     header_color: opaque(180, 164, 255),
@@ -319,6 +322,38 @@ impl Style {
             );
         }
     }
+}
+
+/// The screen's title colour.
+pub const WHITE: u32 = u32::MAX;
+/// Body text: the same muted violet-grey the descriptions use, a shade brighter.
+pub fn soft() -> u32 {
+    crate::hud::rgba(226, 224, 240, 255)
+}
+/// Text that is present but secondary: hints, unselected pages.
+pub fn muted() -> u32 {
+    crate::hud::rgba(158, 154, 180, 255)
+}
+/// The Volt Graphics accent, `116, 92, 235`.
+pub const fn accent() -> u32 {
+    opaque(116, 92, 235)
+}
+/// A `Cost`'s colour, for the cost squares of a plate's description strip.
+pub fn cost_color(cost: Cost) -> u32 {
+    STYLE.cost_colors[cost as usize]
+}
+/// A flat fill, `color` as the HUD packs them (`0xAABBGGRR`).
+pub fn fill(batch: &mut HudBatch, atlas: &HudAtlas, rect: [f32; 4], color: u32) {
+    let [x, y, w, h] = rect;
+    batch.fill(atlas, x, y, w, h, color);
+}
+/// A one-pixel ring just inside `rect`, drawn as four fills.
+pub fn ring(batch: &mut HudBatch, atlas: &HudAtlas, rect: [f32; 4], color: u32) {
+    let [x, y, w, h] = rect;
+    batch.fill(atlas, x, y, w, 1.0, color);
+    batch.fill(atlas, x, y + h - 1.0, w, 1.0, color);
+    batch.fill(atlas, x, y + 1.0, 1.0, h - 2.0, color);
+    batch.fill(atlas, x + w - 1.0, y + 1.0, 1.0, h - 2.0, color);
 }
 
 /// Greedy word wrap; the first line is `indent` narrower.

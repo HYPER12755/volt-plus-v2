@@ -44,6 +44,17 @@ impl Group {
     }
 }
 
+impl Group {
+    /// Whether a `blend.<program>.<buffer>` key can name this group's buffers at all: the
+    /// composite-style ones write colortex, the shadow ones write shadowcolor.
+    pub fn takes_buffer_blends(self) -> bool {
+        matches!(
+            self,
+            Group::Prepare | Group::Deferred | Group::Composite | Group::Final | Group::ShadowComp
+        )
+    }
+}
+
 /// The samplers whose use turns the shadow pass on (2.5, 6.3).
 const SHADOW_SAMPLERS: [&str; 9] = [
     "shadow",
@@ -210,6 +221,10 @@ pub struct PostProgram {
     pub flips: Vec<(u32, bool)>,
     /// How a gbuffers program's output blends into its buffers; `None` writes them.
     pub blend: Option<Blend>,
+    /// `blend.<name>.<buffer>`: per-buffer overrides of `blend`, by colortex number, for a
+    /// deferred or composite program writing several buffers with different blending (Starling's
+    /// `buffer_blends`; OptiFine reads the same keys).
+    pub buffer_blends: Vec<(u32, Option<Blend>)>,
     /// Bit n: `colortex<n>MipmapEnabled` in its fragment stage, so buffer n's mip chain is
     /// regenerated right before it (6.1.7; not for gbuffers programs).
     pub mipmaps: u16,
@@ -858,6 +873,11 @@ impl Loader<'_> {
                 return None;
             }
             let compute = self.compute(&name);
+            let buffer_blends = if group.takes_buffer_blends() {
+                buffer_blends(self.properties, &name)
+            } else {
+                Vec::new()
+            };
             return (!compute.is_empty()).then(|| PostProgram {
                 flips: flips(self.properties, &name),
                 name,
@@ -865,6 +885,7 @@ impl Loader<'_> {
                 program: None,
                 buffers: Vec::new(),
                 blend: None,
+                buffer_blends,
                 mipmaps: 0,
                 compute,
                 geometry_triangles: 0,
@@ -943,6 +964,11 @@ impl Loader<'_> {
             | Group::ShadowComp => self.compute(&name),
             _ => Vec::new(),
         };
+        let buffer_blends = if group.takes_buffer_blends() {
+            buffer_blends(self.properties, &name)
+        } else {
+            Vec::new()
+        };
         Some(PostProgram {
             flips: flips(self.properties, &name),
             name,
@@ -950,6 +976,7 @@ impl Loader<'_> {
             program: Some(program),
             buffers,
             blend: None,
+            buffer_blends,
             mipmaps,
             compute,
             geometry_triangles: 0,
@@ -1041,6 +1068,11 @@ impl Loader<'_> {
             .position(|&b| b >= 2)
             .unwrap_or(buffers.len());
         buffers.truncate(kept);
+        let buffer_blends = if group.takes_buffer_blends() {
+            buffer_blends(self.properties, &name)
+        } else {
+            Vec::new()
+        };
         Some(PostProgram {
             flips: flips(self.properties, &name),
             name,
@@ -1048,6 +1080,7 @@ impl Loader<'_> {
             program: Some(program),
             buffers,
             blend: None,
+            buffer_blends,
             mipmaps: 0,
             compute: Vec::new(),
             geometry_triangles: triangles,
@@ -1179,6 +1212,25 @@ fn flips(properties: &Properties, program: &str) -> Vec<(u32, bool)> {
                 "false" => false,
                 _ => return None,
             };
+            Some((buffer as u32, value))
+        })
+        .collect()
+}
+
+/// `blend.<program>.<buffer>`: a blend override for one buffer of a multi-target program. A
+/// pack may write `colortex2` normally and `colortex3` additively from one composite; read as a
+/// buffer name or alias, anything else is not a buffer and is skipped.
+fn buffer_blends(properties: &Properties, program: &str) -> Vec<(u32, Option<Blend>)> {
+    let prefix = format!("blend.{program}.");
+    properties
+        .entries
+        .iter()
+        .filter_map(|e| {
+            let buffer = config::buffer_index(e.key.strip_prefix(&prefix)?)?;
+            let value = blend(
+                properties,
+                &format!("{program}.{}", e.key.strip_prefix(&prefix)?),
+            )?;
             Some((buffer as u32, value))
         })
         .collect()
@@ -1465,6 +1517,29 @@ mod tests {
 
     /// Water falls back to the terrain chain and blends by default, as the sky does; entities
     /// and block entities fall back along theirs; `blend.*` overrides.
+    #[test]
+    fn buffer_blends_are_read_per_buffer() {
+        let properties = Properties::parse(
+            "blend.composite3 = SRC_ALPHA ONE_MINUS_SRC_ALPHA ZERO ONE\n\
+             blend.composite3.colortex2 = ONE ONE ZERO ONE\n\
+             blend.composite3.gaux4 = off\n\
+             blend.composite3.colortex99 = ONE ONE ZERO ONE\n\
+             blend.composite3.composite = SRC_ALPHA ONE\n",
+            &Macros::standard(),
+        );
+        // colortex2 by number, gaux4 by alias; off means no blending on that buffer.
+        assert_eq!(
+            buffer_blends(&properties, "composite3"),
+            vec![
+                (2, Some([Factor::One, Factor::One, Factor::Zero, Factor::One])),
+                (8, None),
+            ]
+        );
+        // Another program's keys, a buffer that does not exist (colortex99), and a bad factor
+        // list (`composite` is colortex3 but only two factors) are not overrides.
+        assert!(buffer_blends(&properties, "composite2").is_empty());
+    }
+
     #[test]
     fn water_falls_back_to_terrain_and_blends() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/packs/terrain-test");
