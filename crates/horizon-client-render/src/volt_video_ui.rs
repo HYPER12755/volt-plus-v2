@@ -503,6 +503,9 @@ impl Rect {
 
 #[derive(Clone, Copy, Debug)]
 struct LayoutGeometry {
+    /// Where a row's control starts, and how wide it is.
+    track_x: f32,
+    track_w: f32,
     side_x: f32,
     side_w: f32,
     brand_y: f32,
@@ -534,6 +537,8 @@ enum LaidRow {
 }
 
 pub(crate) const GROUP_HEIGHT: f32 = crate::settings_shell::GROUP_ROW;
+/// A row's height, and where its control starts and how wide it is.
+pub(crate) const ROW: f32 = crate::settings_shell::ROW;
 pub(crate) const ROW_HEIGHT: f32 = crate::settings_shell::ROW;
 pub(crate) const ROW_STRIDE: f32 = crate::settings_shell::ROW;
 const GROUP_GAP: f32 = crate::settings_shell::GROUP_GAP;
@@ -666,6 +671,8 @@ impl VoltVideoUi {
             h: 30.0,
         };
         LayoutGeometry {
+            track_x: cols.list_x + cols.list_w - 112.0,
+            track_w: 112.0,
             side_x: cols.side_x,
             side_w: shell::CONTROL_W,
             brand_y: cols.side_y,
@@ -687,6 +694,49 @@ impl VoltVideoUi {
         }
     }
 
+    fn filtered_rows(&self, s: &Settings, query: &str) -> (String, Vec<(Option<String>, VideoEntry)>) {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            let mut out = Vec::new();
+            let mut current_header = None;
+            for r in tab_rows(self.tab) {
+                match r {
+                    VideoRow::Header(h) => current_header = Some(lang::get(h)),
+                    VideoRow::Entry(e) => {
+                        out.push((current_header.take(), e));
+                    }
+                }
+            }
+            return (lang::get(self.tab.label()), out);
+        }
+
+        let mut out = Vec::new();
+        for tab in VoltTab::ALL {
+            let mut current_group = "";
+            let mut pending_header = None;
+            for r in tab_rows(tab) {
+                match r {
+                    VideoRow::Header(h) => {
+                        current_group = h;
+                        pending_header = Some(format!("{} · {}", lang::get(tab.label()), lang::get(h)));
+                    }
+                    VideoRow::Entry(e) => {
+                        let (cap, val) = split_caption_and_value(e.item, s, false);
+                        let desc = graphics_ui::description(e.item, s, e.text);
+                        let matches = cap.to_lowercase().contains(&q)
+                            || val.to_lowercase().contains(&q)
+                            || lang::get(current_group).to_lowercase().contains(&q)
+                            || lang::get(desc).to_lowercase().contains(&q);
+                        if matches {
+                            out.push((pending_header.take(), e));
+                        }
+                    }
+                }
+            }
+        }
+        (format!("Search: {}", query.trim()), out)
+    }
+
     fn build_list_rows(
         &self,
         s: &Settings,
@@ -698,7 +748,7 @@ impl VoltVideoUi {
         // The shell's list: rows start at its top, the panel is already inset.
         let row_x = geom.list_panel.x;
         let row_w = geom.list_panel.w.max(80.0);
-        let (ctrl_x, ctrl_w) = geom.track();
+        let (ctrl_x, ctrl_w) = (geom.track_x, geom.track_w);
 
         let mut rows = Vec::with_capacity(entries.len() + 6);
         let mut content_y = 4.0f32;

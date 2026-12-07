@@ -1178,6 +1178,9 @@ pub enum HorizonFocus {
 
 #[derive(Clone, Copy, Debug)]
 struct HorizonGeometry {
+    /// Where a row's control starts, and how wide it is.
+    track_x: f32,
+    track_w: f32,
     side_x: f32,
     brand_y: f32,
     search_box: Rect,
@@ -1299,14 +1302,13 @@ impl VoltHorizonUi {
             h: 30.0,
         };
         HorizonGeometry {
+            track_x: cols.list_x + cols.list_w - 112.0,
+            track_w: 112.0,
             side_x: cols.side_x,
-            side_w: shell::CONTROL_W,
             brand_y: cols.side_y,
             search_box: Rect { x: sx, y: sy, w: sw, h: sh },
             tabs,
             done_btn: Rect { x: dx, y: dy, w: dw, h: dh },
-            main_x: cols.plate[0],
-            main_w: cols.plate[2],
             header_bar,
             list_panel,
             list_clip: list_panel,
@@ -1391,7 +1393,7 @@ impl VoltHorizonUi {
         // The shell's list: rows start at its top, the panel is already inset.
         let row_x = geom.list_panel.x;
         let row_w = geom.list_panel.w.max(96.0);
-        let (ctrl_x, ctrl_w) = geom.track();
+        let (ctrl_x, ctrl_w) = (geom.track_x, geom.track_w);
         let mut y = 4.0;
         let mut out = Vec::new();
         for (hdr, entry) in entries {
