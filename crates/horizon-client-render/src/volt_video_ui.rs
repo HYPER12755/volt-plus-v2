@@ -1011,7 +1011,7 @@ impl VoltVideoUi {
                     if ry + shell::GROUP_ROW > cols.top && ry < cols.bottom {
                         batch.text_styled(
                             atlas,
-                            text,
+                            &Text::literal(text.clone()),
                             cols.list_x + 2.0,
                             ry + 3.0,
                             shell::with_alpha(crate::graphics_style::STYLE.header_color, page_alpha),
@@ -1121,9 +1121,9 @@ impl VoltVideoUi {
                                 [tx + 4.0, ry + 14.0, ((tw - 8.0) * position.clamp(0.0, 1.0)).floor(), 2.0],
                                 shell::with_alpha(crate::graphics_style::STYLE.header_color, page_alpha),
                             );
-                            batch.text_styled(atlas, &values, tx + 5.0, ry + 5.0, color, true);
+                            batch.text_styled(atlas, &Text::literal(values.clone()), tx + 5.0, ry + 5.0, color, true);
                         } else {
-                            batch.text_styled(atlas, &values, tx + tw - value_w, ry + 6.0, color, true);
+                            batch.text_styled(atlas, &Text::literal(values.clone()), tx + tw - value_w, ry + 6.0, color, true);
                         }
                         crate::widgets::target_as(row_rect, crate::widgets::Kind::Slider {
                             value: position,
@@ -1154,7 +1154,7 @@ impl VoltVideoUi {
                         let arrow = shell::with_alpha(crate::graphics_style::STYLE.description_color, page_alpha);
                         batch.text_styled(
                             atlas,
-                            "<",
+                            &Text::literal("<"),
                             chip_x + 5.0,
                             ry + 6.0,
                             arrow,
@@ -1163,7 +1163,7 @@ impl VoltVideoUi {
                         let gt = atlas.font.width(">");
                         batch.text_styled(
                             atlas,
-                            ">",
+                            &Text::literal(">"),
                             chip_x + chip_w - gt - 5.0,
                             ry + 6.0,
                             arrow,
@@ -1184,7 +1184,7 @@ impl VoltVideoUi {
                     let shown = shell::fit(atlas, &captions, name_max);
                     batch.text_styled(
                         atlas,
-                        shown,
+                        &Text::literal(shown),
                         cols.list_x + shell::INSET,
                         ry + ((shell::ROW - 8.0) / 2.0).floor(),
                         color,
@@ -1196,10 +1196,9 @@ impl VoltVideoUi {
             }
         }
         if rows.is_empty() {
-            let none = lang::get("No settings match.");
             batch.text_styled(
                 atlas,
-                &none,
+                &Text::literal(lang::get("No settings match.")),
                 cols.list_x + 2.0,
                 cols.top + 4.0,
                 shell::with_alpha(crate::graphics_style::STYLE.description_color, page_alpha),

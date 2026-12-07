@@ -1511,14 +1511,8 @@ impl VoltHorizonUi {
         // The backdrop, then the two plates the screen is made of.
         shell::backdrop(batch, atlas, in_world, alpha);
         shell::panels(batch, atlas, &cols, alpha);
-        shell::mark(
-            batch,
-            atlas,
-            &cols,
-            lang::get("Volt+ Settings"),
-            dx,
-            alpha,
-        );
+        let screen_name = lang::get("Volt+ Settings");
+        shell::mark(batch, atlas, &cols, &screen_name, dx, alpha);
         shell::plate(batch, atlas, &cols, &header, alpha);
         shell::search_field(
             search,
@@ -1604,7 +1598,7 @@ impl VoltHorizonUi {
                 if ry + shell::GROUP_ROW > cols.top && ry < cols.bottom {
                     batch.text_styled(
                         atlas,
-                        text,
+                        &Text::literal(text.clone()),
                         cols.list_x + 2.0,
                         ry + 3.0,
                         shell::with_alpha(crate::graphics_style::STYLE.header_color, page_alpha),
@@ -1700,11 +1694,18 @@ impl VoltHorizonUi {
             );
             if !is_page {
                 let arrow = shell::with_alpha(crate::graphics_style::STYLE.description_color, page_alpha);
-                batch.text_styled(atlas, "<", chip_x + 5.0, chip_y + 4.0, arrow, false);
+                batch.text_styled(
+                    atlas,
+                    &Text::literal("<"),
+                    chip_x + 5.0,
+                    chip_y + 4.0,
+                    arrow,
+                    false,
+                );
                 let gt = atlas.font.width(">");
                 batch.text_styled(
                     atlas,
-                    ">",
+                    &Text::literal(">"),
                     chip_x + chip_w - gt - 5.0,
                     chip_y + 4.0,
                     arrow,
@@ -1724,7 +1725,7 @@ impl VoltHorizonUi {
             let shown = shell::fit(atlas, &caption, name_max);
             batch.text_styled(
                 atlas,
-                shown,
+                &Text::literal(shown),
                 cols.list_x + shell::INSET,
                 ry + ((shell::ROW - 8.0) / 2.0).floor(),
                 text_color,

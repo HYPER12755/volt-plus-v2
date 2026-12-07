@@ -87,7 +87,7 @@ pub struct Motion {
     /// How far the list has visually scrolled.
     pub scroll: f32,
     /// The row lit under the pointer and how far it is lit, by row index this frame.
-    hover: Vec<(usize, f32)>,
+    hover: Vec<f32>,
     /// Set the first frame so the screen does not animate in from nowhere on a resize.
     started: bool,
 }

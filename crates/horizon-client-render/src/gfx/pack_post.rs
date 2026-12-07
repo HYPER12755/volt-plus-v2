@@ -1614,7 +1614,7 @@ fn build_pass(
             let blend = p
                 .buffer_blends
                 .iter()
-                .find(|(b, _)| *b == *buffer)
+                .find(|(b, _)| *b == buffer)
                 .map(|&(_, blend)| blend)
                 .unwrap_or(p.blend);
             if let (Some(t), Some(b)) = (&mut state, blend)
