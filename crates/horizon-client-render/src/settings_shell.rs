@@ -195,7 +195,7 @@ impl Columns {
         let side_y = if h >= 300.0 { 24.0 } else { 8.0 };
         let dock = [px, h - 8.0 - DOCK_H, pw, DOCK_H];
         let plate = [px, side_y, pw, dock[1] - 4.0 - side_y];
-        let search = [side_x, side_y + 28.0, side_w, style::SEARCH_H];
+        let search = [side_x, side_y + 28.0, side_w, style::STYLE.search_height];
         let done = [side_x, h - 8.0 - 20.0, side_w, 20.0];
         let pages_top = search[1] + search[3] + 6.0;
         Self {

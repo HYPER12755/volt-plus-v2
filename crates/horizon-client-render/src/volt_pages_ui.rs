@@ -1548,6 +1548,9 @@ impl VoltHorizonUi {
                 alpha,
                 lit,
             );
+            if *tab == self.tab {
+                crate::widgets::record(tab.label(), rect, true);
+            }
         }
 
         // The list, on the plate: groups on their own panel, a rule between two settings of one.
@@ -1555,6 +1558,7 @@ impl VoltHorizonUi {
         let target_mark = crate::widgets::targets_mark();
         let (_, _, content_h) = self.build_list_rows(s, &geom, &search.value, 0.0);
         let scroll = if self.scroll.held() {
+            self.motion.jump_scroll(self.scroll.amount);
             self.scroll.amount
         } else {
             self.motion.scroll
@@ -1600,7 +1604,7 @@ impl VoltHorizonUi {
                 if ry + shell::GROUP_ROW > cols.top && ry < cols.bottom {
                     batch.text_styled(
                         atlas,
-                        &Text::literal(text.clone()),
+                        text,
                         cols.list_x + 2.0,
                         ry + 3.0,
                         shell::with_alpha(crate::graphics_style::STYLE.header_color, page_alpha),
@@ -1616,7 +1620,7 @@ impl VoltHorizonUi {
                 first_entry = Some(*entry);
             }
             // A rule over every row but a group's first.
-            if !hdr.is_some() && !previous_header {
+            if hdr.is_none() && !previous_header {
                 crate::graphics_style::fill(
                     batch,
                     atlas,
@@ -1668,7 +1672,11 @@ impl VoltHorizonUi {
             let chip_x = tx + tw - chip_w;
             let chip_y = ry + 2.0;
             let text_color = shell::with_alpha(
-                if live { crate::graphics_style::STYLE.title_color } else { crate::graphics_style::STYLE.description_color },
+                if live {
+                    crate::graphics_style::WHITE
+                } else {
+                    crate::graphics_style::STYLE.description_color
+                },
                 page_alpha,
             );
             crate::graphics_style::fill(
@@ -1692,11 +1700,11 @@ impl VoltHorizonUi {
             );
             if !is_page {
                 let arrow = shell::with_alpha(crate::graphics_style::STYLE.description_color, page_alpha);
-                batch.text_styled(atlas, &Text::literal("<"), chip_x + 5.0, chip_y + 4.0, arrow, false);
+                batch.text_styled(atlas, "<", chip_x + 5.0, chip_y + 4.0, arrow, false);
                 let gt = atlas.font.width(">");
                 batch.text_styled(
                     atlas,
-                    &Text::literal(">"),
+                    ">",
                     chip_x + chip_w - gt - 5.0,
                     chip_y + 4.0,
                     arrow,
@@ -1716,7 +1724,7 @@ impl VoltHorizonUi {
             let shown = shell::fit(atlas, &caption, name_max);
             batch.text_styled(
                 atlas,
-                &Text::literal(shown.to_owned()),
+                shown,
                 cols.list_x + shell::INSET,
                 ry + ((shell::ROW - 8.0) / 2.0).floor(),
                 text_color,
@@ -1731,9 +1739,10 @@ impl VoltHorizonUi {
             crate::widgets::widget_cursor(over && live, live);
         }
         if entries.is_empty() {
+            let none = lang::get("No settings match.");
             batch.text_styled(
                 atlas,
-                &Text::literal(lang::get("No settings match.")),
+                &none,
                 cols.list_x + 2.0,
                 cols.top + 4.0,
                 shell::with_alpha(crate::graphics_style::STYLE.description_color, page_alpha),
